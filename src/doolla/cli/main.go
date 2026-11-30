@@ -65,6 +65,7 @@ func run(ctx context.Context, args []string, output io.Writer, open MemoryOpener
 	writable := flags.Bool("sqlite-writable", false, i18n.Format(i18n.English, "cli.flag.sqlite-writable"))
 	verifyAnswers := flags.Bool("verify-tool-answers", true, i18n.Format(i18n.English, "cli.flag.verify-tool-answers"))
 	stream := flags.Bool("stream-model", true, i18n.Format(i18n.English, "cli.flag.stream-model"))
+	maxInput := flags.Int("max-input-bytes", 0, i18n.Format(i18n.English, "cli.flag.max-input-bytes"))
 	maxOutput := flags.Int("max-output-tokens", 0, i18n.Format(i18n.English, "cli.flag.max-output-tokens"))
 	temperature := flags.String("temperature", os.Getenv("DOOLLA_TEMPERATURE"), i18n.Format(i18n.English, "cli.flag.temperature"))
 	autoSave := flags.Bool("auto-save-conversations", true, i18n.Format(i18n.English, "cli.flag.auto-save-conversations"))
@@ -138,6 +139,9 @@ func run(ctx context.Context, args []string, output io.Writer, open MemoryOpener
 	if err := applyTypedEnv(flags); err != nil {
 		return err
 	}
+	if *maxInput < 0 {
+		return errors.New(i18n.T(ctx, "cli.error.max_input_bytes"))
+	}
 	if *maxRows <= 0 || *maxBytes <= 0 {
 		return errors.New(i18n.T(ctx, "cli.error.sql_limits"))
 	}
@@ -173,7 +177,7 @@ func run(ctx context.Context, args []string, output io.Writer, open MemoryOpener
 	if closer, ok := store.(io.Closer); ok {
 		defer closer.Close()
 	}
-	cfg := doolla.AgentConfig{DefaultLocale: locale, VerifyToolAnswers: *verifyAnswers, DirectTextRecall: true, DirectSQLResult: true, DisableAutoSave: !*autoSave, HideProgress: !*showProgress, Memory: store, ConfirmSQLMemory: *confirmSQL, TextMemoryRecall: textRecall, MaxToolIterations: *toolRounds, StreamResponses: *stream, ReplaceDefaultUIFeatures: *replaceFeatures,
+	cfg := doolla.AgentConfig{MaxInputBytes: *maxInput, DefaultLocale: locale, VerifyToolAnswers: *verifyAnswers, DirectTextRecall: true, DirectSQLResult: true, DisableAutoSave: !*autoSave, HideProgress: !*showProgress, Memory: store, ConfirmSQLMemory: *confirmSQL, TextMemoryRecall: textRecall, MaxToolIterations: *toolRounds, StreamResponses: *stream, ReplaceDefaultUIFeatures: *replaceFeatures,
 		SystemPrompt: "You are a data analyst. Use the available tools to answer questions using actual results. Inspect the database schema when necessary. Use visualize_data for charts. With one query result in the current turn, omit its source argument. With multiple results, pass the appropriate result_id returned by run_sql. If asked to select an existing result_id, reuse it without rerunning SQL. Use filename only for an explicitly named existing CSV."}
 	if *featureConfig != "" {
 		data, err := os.ReadFile(*featureConfig)

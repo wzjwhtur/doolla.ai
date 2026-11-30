@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -87,6 +88,17 @@ func publishFile(ctx context.Context, root *os.Root, name string, data []byte, o
 	}
 	// Link publishes the finished bytes without replacing a concurrent create.
 	return root.Link(tmp, name)
+}
+
+// OpenResult lets a consumer stream an artifact within its own read budget.
+// ResultFiles implementations may supply this method alongside Read.
+func (a Artifacts) OpenResult(u User, name string) (io.ReadCloser, error) {
+	root, err := a.root(u)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.Open(name)
 }
 
 func (a Artifacts) Read(u User, name string) ([]byte, error) {

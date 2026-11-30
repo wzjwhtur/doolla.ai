@@ -121,7 +121,11 @@ func (a *Agent) workflow(ctx context.Context, t Turn, q string, tools []ToolSpec
 		title, body := i18n.T(ctx, "server.memory.text_title"), m.Content
 		if m.Kind == "tool" {
 			title = i18n.T(ctx, "server.memory.tool_title", m.ToolName)
-			args, err := json.Marshal(m.Args)
+			var displayArgs any = m.Args
+			if !t.canShowMemoryArguments(m) {
+				displayArgs = map[string]any{}
+			}
+			args, err := json.Marshal(displayArgs)
 			if err != nil {
 				return true, err
 			}

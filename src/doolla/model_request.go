@@ -104,7 +104,12 @@ func (m *remoteModel) generateRequest(ctx context.Context, r ModelRequest, strea
 	return configured.generate(ctx, r.withSystem(), r.Tools, stream, onText)
 }
 
-func (a *Agent) sendModel(ctx context.Context, r ModelRequest, onText func(string) error) (Message, error) {
+func (a *Agent) sendModel(ctx context.Context, r ModelRequest, onText func(string) error, budget modelInputBudget) (Message, error) {
+	var err error
+	r, err = budget.apply(r)
+	if err != nil {
+		return Message{}, err
+	}
 	if err := r.validate(); err != nil {
 		return Message{}, err
 	}
@@ -127,7 +132,6 @@ func (a *Agent) sendModel(ctx context.Context, r ModelRequest, onText func(strin
 	}
 	child, trace := a.startSpan(ctx, "llm.request", "llm.request.duration", a.modelAttributes(false), nil)
 	var msg Message
-	var err error
 	if supportsRequest {
 		msg, err = structured.ReplyRequest(child, r)
 	} else {

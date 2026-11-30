@@ -89,6 +89,17 @@ socket.onmessage = ({ data }) => {
 
 宿主页面可以监听组件的 `turn-completed` 事件，从 `event.detail` 读取 `status`、`code`、`request_id` 和 `conversation_id`。`sendMessage()` 在服务明确返回部分完成或失败时返回 `false`，页面仍会保留已收到的结果和错误提示。旧服务仅发送传输结束标记时，组件沿用原有返回值。
 
+### 在网关子路径下部署
+
+将外部目录（例如 `/enterprise/doolla/`）转发到 Doolla，转发时移除该前缀。网关应将无尾斜杠的目录地址重定向到带斜杠的地址，并允许 WebSocket 升级。打开 `/enterprise/doolla/` 即可使用内置聊天页，交互文档位于 `/enterprise/doolla/docs`。两者的资源和请求都在同一目录内。
+
+其他业务页面嵌入组件时，可显式指定挂载路径。SSE、轮询和 WebSocket 共用该路径。
+
+```html
+<script type="module" src="/enterprise/doolla/assets/doolla-components.js"></script>
+<doolla-chat api-base="/enterprise/doolla"></doolla-chat>
+```
+
 ### 在组件中绑定企业登录身份
 
 在宿主应用完成登录后，将短期令牌绑定到目标 API。下面的 `accessToken` 由宿主登录流程提供，`/assets/doolla-components.js` 已加载。

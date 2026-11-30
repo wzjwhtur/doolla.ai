@@ -329,7 +329,9 @@ func MemoryToolsWithRecall(store MemoryStore, recall MemoryRecall) []Registratio
 				brief := i18n.T(ctx, "server.memory.tool_matches", len(matches))
 				turn, _ := CurrentTurn(ctx)
 				card := status("success", brief)
-				if slices.Contains(turn.UIFeatures, "memory_detailed_results") {
+				if slices.Contains(turn.UIFeatures, "memory_detailed_results") && !slices.ContainsFunc(matches, func(m MemoryMatch) bool {
+					return !turn.canShowMemoryArguments(m.Memory)
+				}) {
 					card = Component{Type: "card", Data: map[string]any{"title": i18n.T(ctx, "server.memory.retrieved"), "content": result.Content, "collapsible": true}}
 				}
 				result.Component = &card

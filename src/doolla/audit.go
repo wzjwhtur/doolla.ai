@@ -23,6 +23,7 @@ const (
 	AuditToolResult      AuditEventType = "tool_result"
 	AuditUIFeatureAccess AuditEventType = "ui_feature_access_check"
 	AuditAIResponse      AuditEventType = "ai_response_generated"
+	AuditFinalAnswer     AuditEventType = "final_answer"
 )
 
 // AuditEvent uses the Python audit event names. Pointer fields distinguish an
@@ -216,4 +217,8 @@ func (a *AuditConfig) response(ctx context.Context, t Turn, msg Message, model M
 		e.ModelName = "mock"
 	}
 	a.emit(ctx, t, e)
+}
+
+func (a *AuditConfig) logsFinalAnswer() bool {
+	return a != nil && a.Sink != nil && a.IncludeFullAIResponses && !a.SkipAIResponses
 }

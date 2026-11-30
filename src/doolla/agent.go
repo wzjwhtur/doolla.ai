@@ -138,6 +138,9 @@ func NewConfiguredAgent(model Model, config AgentConfig, tools ...Registration) 
 	if err := config.TextMemoryRecall.Validate(); err != nil {
 		return nil, fmt.Errorf("text memory: %w", err)
 	}
+	if config.MaxInputBytes < 0 {
+		return nil, errors.New("max input bytes must be non-negative")
+	}
 	if config.MaxToolIterations == 0 {
 		config.MaxToolIterations = 10
 	}
@@ -202,20 +205,14 @@ func (a *Agent) enter(ctx context.Context, key conversationKey) (func(), error) 
 // Chat publishes components as tools finish. Turns in one conversation are
 // serialized, while separate users and conversations can proceed concurrently.
 func (a *Agent) Chat(ctx context.Context, user User, id, question string, emit func(Component) error) error {
-	return a.chat(ctx, user, id, question, emit, nil)
+	turn, output := a.beginTurn(ctx, user, id, question, emit)
+	defer output.auditFinal(ctx, turn)
+	return a.chat(ctx, turn, question, output, nil)
 }
 
-func (a *Agent) chat(ctx context.Context, user User, id, question string, emit func(Component) error, outcome *turnOutcome) (err error) {
-	if user.ID == "" || id == "" || emit == nil {
-		return errors.New("user, conversation ID and component sink are required")
-	}
-	if stores, ok := a.config.Memory.(*TenantMemoryStore); ok {
-		if _, err := stores.ForUser(user); err != nil {
-			return err
-		}
-	}
-	ctx = i18n.WithLocale(ctx, i18n.Resolve(i18n.Requested(ctx), "", a.config.DefaultLocale))
-	answerCtx := i18n.WithLocale(ctx, requestedAnswerLocale(question))
+// HTTP may publish a final fallback after chat returns an error. The transport
+// and SDK share a single output policy, receipt and accumulator per execution.
+func (a *Agent) beginTurn(ctx context.Context, user User, id, question string, send func(Component) error) (Turn, *turnOutput) {
 	turn := Turn{Memory: a.config.Memory, Observability: a.config.Observability, Metadata: RequestMetadata(ctx), User: user, ConversationID: id, RequestID: newID()}
 	if requestID, _ := ctx.Value(requestIDKey{}).(string); requestID != "" {
 		turn.RequestID = requestID
@@ -230,6 +227,28 @@ func (a *Agent) chat(ctx context.Context, user User, id, question string, emit f
 			a.config.Audit.feature(ctx, turn, feature, groups, allowed)
 		}
 	}
+	_, limitActivity := a.config.UIFeatures["intermediate_results"]
+	turn.FinalAnswerOnly = limitActivity && !slices.Contains(turn.UIFeatures, "intermediate_results")
+	return turn, &turnOutput{send: send, finalOnly: turn.FinalAnswerOnly, audit: a.config.Audit, captureFinal: !turn.starterRequest(question) && a.config.Audit.logsFinalAnswer()}
+}
+
+func (t Turn) starterRequest(question string) bool {
+	return strings.TrimSpace(question) == "" || t.Metadata["starter_ui_request"] == true
+}
+
+func (a *Agent) chat(ctx context.Context, turn Turn, question string, output *turnOutput, outcome *turnOutcome) (err error) {
+	user, id := turn.User, turn.ConversationID
+	if user.ID == "" || id == "" || output.send == nil {
+		return errors.New("user, conversation ID and component sink are required")
+	}
+	if stores, ok := a.config.Memory.(*TenantMemoryStore); ok {
+		if _, err := stores.ForUser(user); err != nil {
+			return err
+		}
+	}
+	emit := output.answer
+	ctx = i18n.WithLocale(ctx, i18n.Resolve(i18n.Requested(ctx), "", a.config.DefaultLocale))
+	answerCtx := i18n.WithLocale(ctx, requestedAnswerLocale(question))
 	ctx = context.WithValue(ctx, turnKey{}, turn)
 	ctx, messageTrace := a.startSpan(ctx, "agent.send_message", "agent.message.duration", map[string]any{"conversation_id": id}, map[string]string{"user_id": user.ID})
 	messageTrace.outcome("hit_tool_limit", false)
@@ -265,7 +284,7 @@ func (a *Agent) chat(ctx context.Context, user User, id, question string, emit f
 	}
 	defer leave()
 	originalQuestion := question
-	starterRequest := strings.TrimSpace(question) == "" || turn.Metadata["starter_ui_request"] == true
+	starterRequest := turn.starterRequest(question)
 	if starterRequest {
 		question = ""
 	} else {
@@ -275,7 +294,7 @@ func (a *Agent) chat(ctx context.Context, user User, id, question string, emit f
 		}
 	}
 	if a.confirmations != nil && question == originalQuestion && strings.HasPrefix(question, "/confirm-sql ") {
-		return a.confirmSQL(ctx, turn, strings.TrimSpace(strings.TrimPrefix(question, "/confirm-sql ")), emit)
+		return a.confirmSQL(ctx, turn, strings.TrimSpace(strings.TrimPrefix(question, "/confirm-sql ")), output)
 	}
 	_, schemaTrace := a.startSpan(ctx, "agent.tool_schemas.fetch", "agent.tool_schemas.duration", map[string]any{"user_id": user.ID}, nil)
 	specs := a.registry.Schemas(user)
@@ -330,7 +349,7 @@ func (a *Agent) chat(ctx context.Context, user User, id, question string, emit f
 	}
 	promptCtx, promptTrace := a.startSpan(ctx, "agent.system_prompt.build", "agent.system_prompt.duration", map[string]any{"tool_count": len(specs)}, nil)
 	system, err := a.systemPrompt(promptCtx, turn, question, specs)
-	promptTrace.set("system_prompt_length", len([]rune(system)))
+	promptTrace.set("system_prompt_length", len([]rune(system.text)))
 	promptTrace.end(err)
 	if !a.config.HideProgress {
 		err = errors.Join(err, emit(endTask(contextTask, err == nil)))
@@ -344,12 +363,15 @@ func (a *Agent) chat(ctx context.Context, user User, id, question string, emit f
 		}
 	}
 	evidence := a.requiredEvidence(question, history)
+	finish := func(text string, outcome turnOutcome) error {
+		return a.finishVerified(ctx, turn, conversation, messages, emit, evidence.withChartNotice(answerCtx, text), outcome)
+	}
 	var explicitSQL string
 	if a.config.DirectSQLResult && evidence.needRows {
 		explicitSQL = explicitSQLStatement(question)
 	}
 	if evidence.save != "" && !visibleTool(specs, evidence.save) {
-		return a.finishVerified(ctx, turn, conversation, messages, emit, i18n.T(answerCtx, "server.memory.no_access"), failedOutcome("memory_access_denied"))
+		return finish(i18n.T(answerCtx, "server.memory.no_access"), failedOutcome("memory_access_denied"))
 	}
 	memoryRead := a.config.VerifyToolAnswers && memoryReadRequest(question)
 	if memoryRead {
@@ -359,14 +381,14 @@ func (a *Agent) chat(ctx context.Context, user User, id, question string, emit f
 	// Preview fragments are negotiated separately from the authoritative text
 	// event. Never publish a draft that evidence checks or middleware must review.
 	var onText func(string) error
-	if turn.Metadata["answer_deltas"] == true && a.canPreviewAnswer() {
+	if !turn.FinalAnswerOnly && turn.Metadata["answer_deltas"] == true && a.canPreviewAnswer() {
 		onText = func(fragment string) error {
 			return emit(Component{Type: "answer_delta", Data: map[string]any{"text": fragment}})
 		}
 	}
 	for round := 0; round < a.config.MaxToolIterations; round++ {
 		messageTrace.set("tool_iterations", round)
-		input := append([]Message{{Role: "system", Content: system}}, messages...)
+		input := append([]Message{{Role: "system", Content: system.text}}, messages...)
 		var reply Message
 		focus := evidence.save
 		if evidence.needRows && !evidence.hasQueryResult() && (evidence.inspected || evidence.retried) {
@@ -376,7 +398,7 @@ func (a *Agent) chat(ctx context.Context, user User, id, question string, emit f
 		if evidence.verbatim != "" {
 			reply = evidence.directSave()
 		} else {
-			reply, err = a.reply(ctx, turn, input, specs, focus, onText)
+			reply, err = a.reply(ctx, turn, input, specs, focus, onText, modelInputBudget{limit: a.config.MaxInputBytes, history: history, prompt: system})
 		}
 		if err != nil {
 			return err
@@ -392,20 +414,20 @@ func (a *Agent) chat(ctx context.Context, user User, id, question string, emit f
 		a.config.Audit.response(ctx, turn, reply, a.model)
 		clarification := evidence.observeSQLAnswer(reply.Content)
 		if memoryRead && slices.ContainsFunc(reply.ToolCalls, func(c ToolCall) bool { return isMemoryWriteTool(c.Function.Name) }) {
-			return a.finishVerified(ctx, turn, conversation, messages, emit, i18n.T(answerCtx, "server.memory.incomplete"), failedOutcome("memory_recall_incomplete"))
+			return finish(i18n.T(answerCtx, "server.memory.incomplete"), failedOutcome("memory_recall_incomplete"))
 		}
 		if evidence.save != "" && len(reply.ToolCalls) > 0 && (len(reply.ToolCalls) != 1 || reply.ToolCalls[0].Function.Name != evidence.save) {
-			return a.finishVerified(ctx, turn, conversation, messages, emit, i18n.T(answerCtx, "server.memory.no_write"), failedOutcome("memory_write_unconfirmed"))
+			return finish(i18n.T(answerCtx, "server.memory.no_write"), failedOutcome("memory_write_unconfirmed"))
 		}
 		if len(reply.ToolCalls) == 0 && evidence.pending() && !clarification {
 			if evidence.save != "" {
-				return a.finishVerified(ctx, turn, conversation, messages, emit, i18n.T(answerCtx, "server.memory.no_write"), failedOutcome("memory_write_unconfirmed"))
+				return finish(i18n.T(answerCtx, "server.memory.no_write"), failedOutcome("memory_write_unconfirmed"))
 			}
 			if !evidence.retried && len(evidence.queries) == 0 && focus == "" && round+1 < a.config.MaxToolIterations && visibleTool(specs, "run_sql") {
 				evidence.retried = true
 				continue
 			}
-			return a.finishVerified(ctx, turn, conversation, messages, emit, i18n.T(answerCtx, "server.query.no_result"), failedOutcome("query_result_unavailable"))
+			return finish(i18n.T(answerCtx, "server.query.no_result"), failedOutcome("query_result_unavailable"))
 		}
 		if len(reply.ToolCalls) == 0 && evidence.needRows && evidence.hasQueryResult() && !clarification {
 			if answer, partial := evidence.queryAnswer(answerCtx); answer != "" {
@@ -413,17 +435,20 @@ func (a *Agent) chat(ctx context.Context, user User, id, question string, emit f
 				if partial {
 					outcome = partialOutcome("query_partial")
 				}
-				return a.finishVerified(ctx, turn, conversation, messages, emit, answer, outcome)
+				return finish(answer, outcome)
 			}
 		}
 		unconfirmedSave := a.config.VerifyToolAnswers && evidence.unconfirmedMemoryClaim(question, reply.Content)
 		if len(reply.ToolCalls) == 0 && unconfirmedSave {
-			return a.finishVerified(ctx, turn, conversation, messages, emit, i18n.T(answerCtx, "server.memory.no_write"), failedOutcome("memory_write_unconfirmed"))
+			return finish(i18n.T(answerCtx, "server.memory.no_write"), failedOutcome("memory_write_unconfirmed"))
 		}
 		// Tool-call preambles reach both the UI and persisted history. Only
 		// publish SQL numbers and memory confirmations from completed tools.
 		if len(reply.ToolCalls) > 0 && (evidence.needRows || evidence.pending() || unconfirmedSave) {
 			reply.Content = ""
+		}
+		if len(reply.ToolCalls) == 0 && strings.TrimSpace(reply.Content) != "" {
+			reply.Content = evidence.withChartNotice(answerCtx, reply.Content)
 		}
 		messages = append(messages, reply)
 		if len(reply.ToolCalls) == 0 {
@@ -455,6 +480,9 @@ func (a *Agent) chat(ctx context.Context, user User, id, question string, emit f
 						return err
 					}
 				}
+				if turn.FinalAnswerOnly {
+					return emit(textComponent(notice))
+				}
 				return emit(Component{Type: "notification", Data: map[string]any{"level": "warning", "message": notice, "finish_reason": reply.FinishReason}, Simple: map[string]any{"type": "text", "text": notice}})
 			}
 			if !a.config.HideProgress {
@@ -470,7 +498,7 @@ func (a *Agent) chat(ctx context.Context, user User, id, question string, emit f
 				c = textComponent(reply.Content)
 				c.Data["chat_section"] = "activity"
 			}
-			if err := emit(c); err != nil {
+			if err := output.activity(c); err != nil {
 				return err
 			}
 		}
@@ -489,7 +517,7 @@ func (a *Agent) chat(ctx context.Context, user User, id, question string, emit f
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			result, completedTask, err := a.executeCall(ctx, turn, call, emit, &evidence)
+			result, completedTask, err := a.executeCall(ctx, turn, call, output.activity, &evidence)
 			if err != nil {
 				return err
 			}
@@ -514,14 +542,14 @@ func (a *Agent) chat(ctx context.Context, user User, id, question string, emit f
 				}
 			}
 			if result.Component != nil {
-				if err := emit(*result.Component); err != nil {
+				if err := output.activity(*result.Component); err != nil {
 					return err
 				}
 			}
 			if a.confirmations != nil && call.Function.Name == "run_sql" && a.canConfirmSQL(user) && len(evidence.queries) > 0 {
 				r := evidence.queries[len(evidence.queries)-1]
 				if r.callID == call.ID && r.hasResult && r.statement != "" {
-					if err := emit(a.confirmations.offer(ctx, turn, originalQuestion, r)); err != nil {
+					if err := output.send(a.confirmations.offer(ctx, turn, originalQuestion, r)); err != nil {
 						return err
 					}
 				}
@@ -532,18 +560,18 @@ func (a *Agent) chat(ctx context.Context, user User, id, question string, emit f
 		if explicitSQL != "" && len(reply.ToolCalls) == 1 && len(evidence.queries) == 1 &&
 			evidence.queries[0].hasResult && trimSQLTerminator(evidence.queries[0].statement) == explicitSQL {
 			if answer := evidence.scalar.answer(answerCtx); answer != "" {
-				return a.finishVerified(ctx, turn, conversation, messages, emit, answer, turnOutcome{})
+				return finish(answer, turnOutcome{})
 			}
 		}
 		if evidence.save != "" {
 			if evidence.receipt != "" {
-				return a.finishVerified(ctx, turn, conversation, messages, emit, i18n.T(answerCtx, "server.memory.saved"), turnOutcome{})
+				return finish(i18n.T(answerCtx, "server.memory.saved"), turnOutcome{})
 			}
-			return a.finishVerified(ctx, turn, conversation, messages, emit, i18n.T(answerCtx, "server.memory.no_write"), failedOutcome("memory_write_unconfirmed"))
+			return finish(i18n.T(answerCtx, "server.memory.no_write"), failedOutcome("memory_write_unconfirmed"))
 		}
 	}
 	if evidence.needRows && !evidence.hasQueryResult() {
-		return a.finishVerified(ctx, turn, conversation, messages, emit, i18n.T(answerCtx, "server.query.no_result"), failedOutcome("query_result_unavailable"))
+		return finish(i18n.T(answerCtx, "server.query.no_result"), failedOutcome("query_result_unavailable"))
 	}
 	messageTrace.outcome("hit_tool_limit", true)
 	messageTrace.set("tool_iterations", a.config.MaxToolIterations)
@@ -593,8 +621,12 @@ func (a *Agent) executeCall(ctx context.Context, turn Turn, call ToolCall, emit 
 	case SQLTool, *SQLTool:
 		isSQL = true
 	}
-	showSQL := isSQL && !a.config.HideProgress && slices.Contains(turn.UIFeatures, "sql_query")
-	if !showSQL && !a.config.HideProgress && slices.Contains(turn.UIFeatures, "tool_arguments") {
+	canSeeSQL := slices.Contains(turn.UIFeatures, "sql_query")
+	showSQL := isSQL && !a.config.HideProgress && canSeeSQL
+	// Generic argument cards must respect SQL visibility, including nested SQL
+	// in the built-in memory writer and custom implementations named run_sql.
+	sqlArguments := isSQL || call.Function.Name == "run_sql" || call.Function.Name == "save_question_tool_args"
+	if !showSQL && (!sqlArguments || canSeeSQL) && !a.config.HideProgress && slices.Contains(turn.UIFeatures, "tool_arguments") {
 		var args map[string]any
 		if json.Unmarshal([]byte(call.Function.Arguments), &args) == nil {
 			if err := emit(Component{Type: "status_card", Data: map[string]any{
@@ -634,6 +666,10 @@ func (a *Agent) executeCall(ctx context.Context, turn Turn, call ToolCall, emit 
 	evidence.record(call, result, err)
 	ran := err == nil && result.Error == ""
 	rowCount, returnedRows := result.Metadata["row_count"].(int)
+	var chartRows int
+	if ran && call.Function.Name == "visualize_data" {
+		chartRows = chartPreviewSize(result)
+	}
 	var queryFile string
 	if isSQL && ran {
 		queryFile, _ = result.Metadata["output_file"].(string)
@@ -644,6 +680,9 @@ func (a *Agent) executeCall(ctx context.Context, turn Turn, call ToolCall, emit 
 	result, err = a.afterToolResult(ctx, turn, call, tool.Tool, result, err == nil)
 	if err != nil {
 		return ToolResult{}, nil, err
+	}
+	if chartRows > 0 && chartRows == chartPreviewSize(result) && !slices.Contains(evidence.chartPreviewRows, chartRows) {
+		evidence.chartPreviewRows = append(evidence.chartPreviewRows, chartRows)
 	}
 	if isSQL || call.Function.Name == "run_sql" {
 		evidence.recordSQL(call, statement, ran, rowCount, returnedRows, queryFile, &result)

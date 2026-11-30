@@ -3,7 +3,7 @@ import { version as plotlyVersion } from 'plotly.js-dist-min/package.json';
 import type { RichCard } from '../src/components/rich-card';
 import type { DoollaProgressTracker } from '../src/components/doolla-progress-tracker';
 import { DoollaChat } from '../src/components/doolla-chat';
-import { ArtifactComponentRenderer, ComponentManager, DataFrameComponentRenderer, NotificationComponentRenderer } from '../src/components/rich-component-system';
+import { ArtifactComponentRenderer, ChartComponentRenderer, ComponentManager, DataFrameComponentRenderer, NotificationComponentRenderer } from '../src/components/rich-component-system';
 
 function check(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
@@ -148,6 +148,18 @@ async function testVisibleAnswerDeltas() {
     controller.close();
     check(!(await failed) && !chat.shadowRoot!.textContent?.includes('unfinished preview'), 'failed stream removes provisional text');
   } finally { chat.remove(); }
+}
+
+function testChartPreviewNotice() {
+  const description = '预览保留了 1 条完整记录，总行数未知。';
+  const node = new ChartComponentRenderer().render({
+    id: 'preview', lifecycle: 'create', type: 'chart', children: [],
+    data: { data: [{ type: 'bar', x: ['001'], y: [1] }], layout: {},
+      title: '批次 <A>', truncated: true, description },
+  });
+  check(node.querySelector('.chart-description')?.textContent === description &&
+    node.querySelector('.chart-title')?.textContent === '批次 <A>' && !!node.querySelector('plotly-chart'),
+  'chart renders the preview warning alongside the original labels');
 }
 
 async function testScopedConfirmationAndExport() {
@@ -535,6 +547,7 @@ async function testLocaleSwitchPreservesConversation() {
 (async () => {
   try {
     await testHeaderLifecycle(); await testVisibleAnswerDeltas(); await testScopedConfirmationAndExport();
+    testChartPreviewNotice();
     await testSse(); await testTurnOutcome(); await testWebSocket(); testDataframe(); testToolErrorNotification(); await testTaskTracker();
     await testFinalAnswerMarkdown(); await testComponentLifecycle(); await testAssistantReplies(); await testLocaleSwitchPreservesConversation();
     document.body.dataset.testResult = 'passed';

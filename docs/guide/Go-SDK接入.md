@@ -162,3 +162,20 @@ func tenantChat(
 `stores` 的键是身份系统中的租户 ID。每个值应指向独立的存储，例如两个 Milvus collection、两个 Pinecone namespace，或两个不同的 `NewLocalMemory` 实例。将同一个底层集合登记给两个租户会共享数据。由宿主管理各存储的打开和关闭。已有的单租户实例可继续使用原集合，新租户应显式指定其集合。共享历史集合中的归属需在迁移前单独核实。
 
 路由覆盖 `Save`、`Search`、`Recent`、`Delete` 和 `Clear`。租户未知或未绑定时，服务拒绝访问。工具、自动召回和维护命令使用同一组存储。`TenantUser` 将租户和原始主体共同编码成 `User.ID`，会话、请求重放和结果文件因此能区分不同租户内的同名账号。原始主体保存在 `User.Metadata["tenant_subject"]`；已有自定义 SQLRunner 如按主体做数据权限映射，应同时读取 `tenant_id` 和 `tenant_subject`。离线管理可对已核验的主体调用 `routed.ForUser(user)` 获取其存储。
+
+## 按角色控制查询过程和审计最终答复
+
+在 `AgentConfig.UIFeatures` 中配置 `intermediate_results`，服务会根据已认证用户的权限组决定是否发送中间组件。例如，下面的配置允许分析师查看结果表和执行过程，其中只有数据库管理员可以查看执行的 SQL。
+
+```go
+features := map[string][]string{
+    "intermediate_results": {"analyst", "db_admin"},
+    "sql_query":            {"db_admin"},
+    "tool_arguments":       {"db_admin"},
+}
+cfg := doolla.AgentConfig{UIFeatures: features}
+```
+
+未配置 `intermediate_results` 时沿用原有展示策略。按上例，业务用户只收到最终答复文本、必要的确认操作和传输协议的完成状态。服务会在生成 SSE、轮询或 WebSocket 响应和重放缓存之前过滤工具输出、查询表格、思考过程和模型草稿。确认卡对这些用户只提供操作说明。自定义工作流请将最终正文作为 `text` 组件发送，过程文字标记为 `chat_section: activity`。查询工具仍向模型提供授权范围内的数据；数据库行列权限应由 SQLRunner 或数据库账号执行。
+
+审计启用 `AuditConfig.IncludeFullAIResponses`（CLI 为 `-audit-response-text`）后，用 `final_answer` 事件读取本次对话实际发出的最终正文、字符数和 SHA-256。一次请求产生一条最终文本记录，多段工作流正文按顺序以换行连接。输入预算超限、工具轮数超限、失败提示均归入同一条请求记录。标准错误卡使用其简化表示中的用户提示正文。相同请求的 HTTP 重放复用原记录。模型自身各次回复仍生成 `ai_response_generated`，包括只产生工具调用的轮次；统计用户答复时按 `final_answer` 计数，统计模型调用时按 `ai_response_generated` 计数。两个事件使用同一请求和会话标识。关闭全文审计时不写入最终正文事件。

@@ -113,7 +113,7 @@ func NewServerWithOptions(agent *Agent, resolve UserResolver, options ServerOpti
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>doolla.ai</title>
-<script type="module" src="/assets/doolla-components.js"></script>
+<script type="module" src="./assets/doolla-components.js"></script>
 <style>
   body { margin: 0; padding: 32px 24px; background: #f2f4f7; }
   doolla-chat { --doolla-chat-height: calc(100dvh - 66px); }
@@ -123,7 +123,7 @@ func NewServerWithOptions(agent *Agent, resolve UserResolver, options ServerOpti
     doolla-chat { --doolla-chat-height: calc(100dvh - 2px); }
   }
 </style>
-<doolla-chat standalone default-locale="%s"></doolla-chat>
+<doolla-chat standalone api-base="." default-locale="%s"></doolla-chat>
 </html>`, locale, i18n.Resolve("", "", s.agent.config.DefaultLocale))
 	})
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
@@ -175,10 +175,19 @@ func (s *Server) stream(ctx context.Context, u User, req ChatRequest, send func(
 	if req.Metadata["starter_ui_request"] == true {
 		question = ""
 	}
+	turn, output := s.agent.beginTurn(ctx, u, req.ConversationID, question, emit)
+	defer output.auditFinal(ctx, turn)
 	var outcome turnOutcome
-	if err := s.agent.chat(ctx, u, req.ConversationID, question, emit, &outcome); err != nil {
+	if err := s.agent.chat(ctx, turn, question, output, &outcome); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		var inputLimit *InputBudgetError
+		if errors.As(err, &inputLimit) {
+			if err := output.answer(textComponent(i18n.T(ctx, "server.error.max_input_bytes", inputLimit.RequiredBytes, inputLimit.LimitBytes))); err != nil {
+				return err
+			}
+			return emit(failedOutcome("model_input_limit").component())
 		}
 		var limit *ToolIterationLimitError
 		if errors.As(err, &limit) {
@@ -190,21 +199,23 @@ func (s *Server) stream(ctx context.Context, u User, req ChatRequest, send func(
 				status("warning", i18n.T(ctx, "server.error.tool_limit")), textComponent(warning),
 				{Type: "chat_input_update", ID: "doolla-chat-input", Data: map[string]any{"disabled": false, "placeholder": i18n.T(ctx, "server.error.continue_task")}},
 			} {
-				if err := emit(c); err != nil {
+				if err := output.answer(c); err != nil {
 					return err
 				}
 			}
 			return emit(outcome.component())
 		}
 		slog.ErrorContext(ctx, "Doolla chat failed", "request_id", req.RequestID, "conversation_id", req.ConversationID, "error", err)
-		for _, component := range []Component{
-			{Type: "status_card", Data: map[string]any{"title": i18n.T(ctx, "server.error.processing_error"), "status": "error", "description": i18n.T(ctx, "server.error.try_again_body")}, Simple: map[string]any{"type": "text", "text": i18n.T(ctx, "server.error.request_incomplete")}},
-			status("error", i18n.T(ctx, "server.error.unable")),
-			{Type: "chat_input_update", ID: "doolla-chat-input", Data: map[string]any{"disabled": false, "placeholder": i18n.T(ctx, "server.error.retry")}},
-		} {
-			if err := emit(component); err != nil {
-				return err
-			}
+		notice := i18n.T(ctx, "server.error.request_incomplete")
+		card := Component{Type: "status_card", Data: map[string]any{"title": i18n.T(ctx, "server.error.processing_error"), "status": "error", "description": i18n.T(ctx, "server.error.try_again_body")}, Simple: map[string]any{"type": "text", "text": notice}}
+		if err := output.deliverText(card, notice); err != nil {
+			return err
+		}
+		if err := output.activity(status("error", i18n.T(ctx, "server.error.unable"))); err != nil {
+			return err
+		}
+		if err := output.activity(Component{Type: "chat_input_update", ID: "doolla-chat-input", Data: map[string]any{"disabled": false, "placeholder": i18n.T(ctx, "server.error.retry")}}); err != nil {
+			return err
 		}
 		return emit(failedOutcome("processing_error").component())
 	}
