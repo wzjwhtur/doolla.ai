@@ -63,6 +63,50 @@ func TestChartTypesAndExactValues(t *testing.T) {
 	}
 }
 
+// The schema column in a SQL summary can be constant or a second, independent
+// dimension. Neither case turns the measure into a row count.
+func TestBarChartColumns(t *testing.T) {
+	const summary = "TABLE_SCHEMA,prefix,cnt\ndbo,Pro,52\ndbo,Base,38"
+	const mixed = "TABLE_SCHEMA,prefix,cnt\ndbo,Pro,52\narchive,Base,38"
+	for _, tc := range []struct{ name, csv, kind, x, y, trace, values, failure string }{
+		{"infer auto", summary, "auto", "", "", "bar", `"y":[38,52]`, ""},
+		{"infer requested bar", summary, "bar", "", "", "bar", `"y":[38,52]`, ""},
+		{"ambiguous auto", mixed, "auto", "", "", "table", `"header":{"values":["TABLE_SCHEMA","prefix","cnt"]}`, ""},
+		{"ambiguous bar", mixed, "bar", "", "", "", "", "x_column"},
+		{"explicit columns", mixed, "bar", "prefix", "cnt", "bar", `"y":[38,52]`, ""},
+		{"large numeric labels", "other,code,qty\nx,9007199254740993,8", "bar", "code", "qty", "bar", `"x":["9007199254740993"]`, ""},
+		{"unknown", summary, "bar", "missing", "cnt", "", "", "TABLE_SCHEMA, prefix, cnt"},
+		{"duplicate", "a,a,cnt\nx,y,5", "bar", "a", "cnt", "", "", "a, a, cnt"},
+		{"missing y", summary, "bar", "prefix", "", "", "", "TABLE_SCHEMA, prefix, cnt"},
+		{"same axis", summary, "bar", "cnt", "cnt", "", "", "TABLE_SCHEMA, prefix, cnt"},
+		{"nonnumeric y", summary, "bar", "cnt", "prefix", "", "", "TABLE_SCHEMA, prefix, cnt"},
+		{"wrong chart", summary, "line", "prefix", "cnt", "", "", "bar"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tool := doolla.VisualizationTool{Artifacts: chartStreamFiles{content: tc.csv}}
+			raw, err := json.Marshal(map[string]string{"filename": "summary.csv", "chart_type": tc.kind, "x_column": tc.x, "y_column": tc.y})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := tool.Run(t.Context(), doolla.User{ID: "charts"}, raw)
+			if tc.failure != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.failure) {
+					t.Fatalf("want %q, got %v", tc.failure, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			traces := result.Component.Data["data"].([]map[string]any)
+			data, err := json.Marshal(traces)
+			if err != nil || len(traces) != 1 || traces[0]["type"] != tc.trace || !strings.Contains(string(data), tc.values) {
+				t.Fatalf("unexpected traces %s (%v)", data, err)
+			}
+		})
+	}
+}
+
 // A stream-capable adapter must not be asked to materialize the entire object.
 type chartStreamFiles struct {
 	doolla.ResultFiles

@@ -33,7 +33,9 @@ func (t VisualizationTool) WithGenerator(generate func([][]string, string) (map[
 	}
 	spec := t.Spec()
 	// Legacy generators select their own traces and take only rows and a title.
-	delete(spec.Parameters["properties"].(map[string]any), "chart_type")
+	for _, name := range []string{"chart_type", "x_column", "y_column"} {
+		delete(spec.Parameters["properties"].(map[string]any), name)
+	}
 	return functionTool{spec, func(ctx context.Context, u User, raw json.RawMessage) (ToolResult, error) {
 		return t.run(ctx, u, raw, generate)
 	}}
@@ -45,6 +47,8 @@ func (t VisualizationTool) Spec() ToolSpec {
 			"result_id":  strField("Query result ID returned by run_sql in this turn, e.g. result_2"),
 			"filename":   strField("Exact existing CSV filename, for charting a file directly"),
 			"title":      strField("Chart title"),
+			"x_column":   strField("Bar chart category. Use the exact CSV header and provide y_column; reuse the current query result."),
+			"y_column":   strField("Bar chart numeric measure. Use the exact CSV header and provide x_column."),
 			"chart_type": map[string]any{"type": "string", "enum": []string{"auto", "bar", "pie", "line", "scatter", "histogram", "table"}, "description": "Use the chart type requested by the user; otherwise use auto."},
 		})}
 }
@@ -58,6 +62,8 @@ type visualizationArgs struct {
 	Filename  string `json:"filename"`
 	Title     string `json:"title"`
 	ChartType string `json:"chart_type"`
+	XColumn   string `json:"x_column"`
+	YColumn   string `json:"y_column"`
 }
 
 func (args visualizationArgs) source(ctx context.Context, results []queryResultArtifact) (string, error) {
@@ -125,8 +131,8 @@ func (t VisualizationTool) run(ctx context.Context, u User, raw json.RawMessage,
 	var chart map[string]any
 	var precisionFallback bool
 	if generate == nil {
-		chart, precisionFallback, err = plotlyFigure(ctx, rows, args.Title, args.ChartType)
-	} else if args.ChartType == "" || args.ChartType == "auto" {
+		chart, precisionFallback, err = plotlyFigure(ctx, rows, args)
+	} else if (args.ChartType == "" || args.ChartType == "auto") && args.XColumn == "" && args.YColumn == "" {
 		chart, err = generate(rows, args.Title)
 	} else {
 		return ToolResult{}, errors.New(i18n.T(ctx, "server.chart.custom_type"))
@@ -218,13 +224,34 @@ func readChartCSV(ctx context.Context, files ResultFiles, u User, filename strin
 // PlotlyFigure creates the same chart families as the Python chart generator.
 // Input includes a CSV header in the first row.
 func PlotlyFigure(rows [][]string, title string) (map[string]any, error) {
-	figure, _, err := plotlyFigure(context.Background(), rows, title, "")
+	figure, _, err := plotlyFigure(context.Background(), rows, visualizationArgs{Title: title})
 	return figure, err
 }
 
-func plotlyFigure(ctx context.Context, rows [][]string, title, kind string) (map[string]any, bool, error) {
+func plotlyFigure(ctx context.Context, rows [][]string, args visualizationArgs) (map[string]any, bool, error) {
 	if len(rows) < 2 || len(rows[0]) == 0 {
 		return nil, false, errors.New("cannot visualize an empty data set")
+	}
+	kind := args.ChartType
+	headers := rows[0]
+	selected := args.XColumn != "" || args.YColumn != ""
+	if selected {
+		if kind != "" && kind != "bar" && kind != "auto" {
+			return nil, false, errors.New(i18n.T(ctx, "server.chart.axes_kind"))
+		}
+		x, y := slices.Index(headers, args.XColumn), slices.Index(headers, args.YColumn)
+		if args.XColumn == "" || args.YColumn == "" || x < 0 || y < 0 || x == y ||
+			slices.Contains(headers[x+1:], args.XColumn) || slices.Contains(headers[y+1:], args.YColumn) {
+			return nil, false, errors.New(i18n.T(ctx, "server.chart.axes_names", strings.Join(headers, ", ")))
+		}
+		projected := make([][]string, len(rows))
+		for i, row := range rows {
+			if len(row) != len(headers) {
+				return nil, false, errors.New("inconsistent column count")
+			}
+			projected[i] = []string{row[x], row[y]}
+		}
+		rows, kind = projected, "bar"
 	}
 	names := rows[0]
 	cols := make([][]any, len(names))
@@ -257,6 +284,11 @@ func plotlyFigure(ctx context.Context, rows [][]string, title, kind string) (map
 			}
 		}
 		switch {
+		case selected && i == 0:
+			// Explicit labels retain their original spelling, even for numeric IDs.
+			category = append(category, i)
+		case selected && (!isNum || nonempty == 0):
+			return nil, false, errors.New(i18n.T(ctx, "server.chart.axes_measure", args.YColumn, strings.Join(headers, ", ")))
 		case isNum && nonempty > 0:
 			numeric = append(numeric, i)
 			unsafeNumeric = unsafeNumeric || !precise
@@ -273,7 +305,7 @@ func plotlyFigure(ctx context.Context, rows [][]string, title, kind string) (map
 			category = append(category, i)
 		}
 	}
-	layout := map[string]any{"title": map[string]string{"text": title}, "autosize": true, "font": map[string]string{"color": "#023d60"}, "colorway": []string{"#15a8a8", "#fe5d26", "#bf1363", "#023d60"}}
+	layout := map[string]any{"title": map[string]string{"text": args.Title}, "autosize": true, "font": map[string]string{"color": "#023d60"}, "colorway": []string{"#15a8a8", "#fe5d26", "#bf1363", "#023d60"}}
 	axes := func(x, y string) {
 		layout["xaxis"] = map[string]any{"title": map[string]string{"text": x}}
 		layout["yaxis"] = map[string]any{"title": map[string]string{"text": y}}
@@ -294,7 +326,23 @@ func plotlyFigure(ctx context.Context, rows [][]string, title, kind string) (map
 		}
 		return map[string]any{"layout": layout, "data": []map[string]any{{"type": "table", "header": map[string]any{"values": names}, "cells": map[string]any{"values": values}}}}, fallback, nil
 	}
-	if kind == "table" || auto && (len(names) >= 4 || unsafeNumeric) {
+	// In a grouped SQL result, constant descriptors add context but cannot
+	// distinguish categories. Only infer an axis when exactly one varies.
+	inferredLabel := -1
+	measuredCategories := len(dates) == 0 && len(numeric) == 1 && len(category) >= 2
+	if measuredCategories && (auto || kind == "bar") {
+		for _, column := range category {
+			if slices.IndexFunc(rows[2:], func(row []string) bool { return row[column] != rows[1][column] }) < 0 {
+				continue
+			}
+			if inferredLabel >= 0 {
+				inferredLabel = -1
+				break
+			}
+			inferredLabel = column
+		}
+	}
+	if kind == "table" || auto && (unsafeNumeric || inferredLabel < 0 && (len(names) >= 4 || measuredCategories)) {
 		return table(auto && unsafeNumeric)
 	}
 	if unsafeNumeric {
@@ -320,13 +368,17 @@ func plotlyFigure(ctx context.Context, rows [][]string, title, kind string) (map
 		}
 		axes(names[0], i18n.T(ctx, "server.chart.count"))
 		traces = append(traces, map[string]any{"type": "histogram", "x": cols[0]})
-	case kind == "pie" || kind == "bar" || auto && len(dates) == 0 && len(numeric) == 1 && len(category) == 1:
+	case kind == "pie" || kind == "bar" || auto && len(dates) == 0 && len(numeric) == 1 && (len(category) == 1 || inferredLabel >= 0):
 		label, measure := 0, -1
 		switch {
+		case inferredLabel >= 0:
+			label, measure = inferredLabel, numeric[0]
 		case len(names) == 1 && len(category) == 1: // count occurrences
 		case len(names) == 2 && len(numeric) > 0:
 			measure = numeric[len(numeric)-1]
 			label = 1 - measure
+		case kind == "bar":
+			return nil, false, errors.New(i18n.T(ctx, "server.chart.axes_names", strings.Join(headers, ", ")))
 		default:
 			return nil, false, shapeError()
 		}
@@ -374,7 +426,7 @@ func plotlyFigure(ctx context.Context, rows [][]string, title, kind string) (map
 			}
 		}
 		traces = append(traces, map[string]any{"type": "heatmap", "x": names, "y": names, "z": z, "zmin": -1, "zmax": 1})
-	case len(category) >= 2:
+	case len(category) >= 2 && len(category) == len(names):
 		layout["xaxis"] = map[string]any{"type": "category"}
 		layout["barmode"] = "group"
 		groups := map[string]map[string]int{}
@@ -405,6 +457,8 @@ func plotlyFigure(ctx context.Context, rows [][]string, title, kind string) (map
 			}
 			traces = append(traces, map[string]any{"type": "bar", "name": k, "x": xs, "y": ys})
 		}
+	case len(category) >= 2:
+		return table(false)
 	case len(names) >= 2:
 		traces = append(traces, map[string]any{"type": "bar", "x": cols[0], "y": cols[1]})
 	case len(names) == 1 && len(category) == 1:

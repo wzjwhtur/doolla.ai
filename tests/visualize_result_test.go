@@ -171,3 +171,40 @@ func TestVisualizationResultIDsAreScopedToTurn(t *testing.T) {
 		t.Fatalf("charting reran SQL: %v", runner.queries)
 	}
 }
+
+func TestBarAxesRetryReusesSQLResult(t *testing.T) {
+	runner := &chartQueryRunner{}
+	files := doolla.Artifacts{Directory: t.TempDir()}
+	model := testModel(func(_ context.Context, messages []doolla.Message, _ []doolla.ToolSpec) (doolla.Message, error) {
+		last := messages[len(messages)-1]
+		var name, args string
+		switch {
+		case last.Role == "user":
+			name, args = "run_sql", `{"sql":"SELECT first"}`
+		case strings.HasPrefix(last.ToolCallID, "run_sql-"):
+			name, args = "visualize_data", `{"result_id":"result_1","chart_type":"bar","x_column":"typo","y_column":"total"}`
+		case strings.Contains(last.Content, "Available columns: group, total"):
+			name, args = "visualize_data", `{"result_id":"result_1","chart_type":"bar","x_column":"group","y_column":"total"}`
+		case strings.HasPrefix(last.Content, "Created visualization"):
+			return doolla.Message{Content: "Chart completed."}, nil
+		default:
+			return doolla.Message{}, fmt.Errorf("unexpected reply: %s", last.Content)
+		}
+		id := fmt.Sprintf("%s-%d", name, len(messages))
+		return doolla.Message{ToolCalls: []doolla.ToolCall{{ID: id, Function: doolla.FunctionCall{Name: name, Arguments: args}}}}, nil
+	})
+	agent, err := doolla.NewAgent(model, "", doolla.Registration{Tool: doolla.SQLTool{Runner: runner, Artifacts: files}}, doolla.Registration{Tool: doolla.VisualizationTool{Artifacts: files}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var charts int
+	err = agent.Chat(t.Context(), doolla.User{ID: "viewer"}, "retry", "Plot the SQL result.", func(c doolla.Component) error {
+		if c.Type == "chart" {
+			charts++
+		}
+		return nil
+	})
+	if err != nil || charts != 1 || !slices.Equal(runner.queries, []string{"SELECT first"}) {
+		t.Fatalf("charts=%d queries=%v err=%v", charts, runner.queries, err)
+	}
+}
