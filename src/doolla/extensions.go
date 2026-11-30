@@ -3,8 +3,10 @@ package doolla
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"doolla.ai/sdk/internal/i18n"
@@ -13,8 +15,10 @@ import (
 type Turn struct {
 	// Memory and Observability make the agent's services available to custom
 	// tools via CurrentTurn. They are excluded from log/JSON representations.
-	Memory                    MemoryStore           `json:"-"`
-	Observability             ObservabilityProvider `json:"-"`
+	Memory        MemoryStore           `json:"-"`
+	Observability ObservabilityProvider `json:"-"`
+	// FinalAnswerOnly is derived from the trusted user groups and the intermediate_results UI policy.
+	FinalAnswerOnly           bool
 	UIFeatures                []string
 	Metadata                  map[string]any
 	User                      User
@@ -96,9 +100,11 @@ type AgentConfig struct {
 	ReplaceDefaultUIFeatures bool
 	WelcomeMessage           string
 	SystemPrompt             string
-	MaxToolIterations        int
-	DisableAutoSave          bool
-	StreamResponses          bool
+	// MaxInputBytes caps the combined system prompt, JSON messages and JSON tool schemas. Zero disables budgeting.
+	MaxInputBytes     int
+	MaxToolIterations int
+	DisableAutoSave   bool
+	StreamResponses   bool
 	// VerifyToolAnswers requires current-turn tool receipts for data and memory requests.
 	VerifyToolAnswers bool
 	// DirectTextRecall opts a service with a custom system prompt or model middleware
@@ -152,13 +158,13 @@ func (a *Agent) enrich(ctx context.Context, t Turn) (context.Context, error) {
 	}
 	return ctx, nil
 }
-func (a *Agent) systemPrompt(ctx context.Context, t Turn, q string, tools []ToolSpec) (string, error) {
+func (a *Agent) systemPrompt(ctx context.Context, t Turn, q string, tools []ToolSpec) (systemPromptParts, error) {
 	prompt := a.config.SystemPrompt
 	if a.config.PromptBuilder != nil {
 		var err error
 		prompt, err = a.config.PromptBuilder(ctx, t, tools)
 		if err != nil {
-			return "", err
+			return systemPromptParts{}, err
 		}
 	}
 	if a.config.PromptBuilder == nil {
@@ -183,18 +189,26 @@ func (a *Agent) systemPrompt(ctx context.Context, t Turn, q string, tools []Tool
 		child, trace := a.startSpan(ctx, "agent.llm_context.enhance_system_prompt", "agent.llm_context.enhance_system_prompt.duration", nil, nil)
 		enhanced, err := a.config.EnhancePrompt(child, t, prompt, q)
 		trace.end(err)
-		return enhanced, err
+		return systemPromptParts{text: enhanced}, err
 	}
+	var recallStarts []int
 	if a.config.Memory != nil {
 		found, _ := a.searchTextMemory(ctx, t, q, a.config.TextMemoryRecall.Limit)
 		if len(found) > 0 {
-			prompt += "\n\n## Relevant Context from Memory\n"
-			for _, m := range found {
-				prompt += "\n• " + m.Memory.Content
+			var builder strings.Builder
+			builder.WriteString(prompt)
+			for i, m := range found {
+				recallStarts = append(recallStarts, builder.Len())
+				if i == 0 {
+					builder.WriteString("\n\n## Relevant Context from Memory\n")
+				}
+				builder.WriteString("\n• ")
+				builder.WriteString(m.Memory.Content)
 			}
+			prompt = builder.String()
 		}
 	}
-	return prompt, nil
+	return systemPromptParts{text: prompt, recallStarts: recallStarts}, nil
 }
 func withRecovery[T any](ctx context.Context, a *Agent, e Event, run func() (T, error)) (T, error) {
 	for attempt := 1; ; attempt++ {
@@ -210,7 +224,8 @@ func withRecovery[T any](ctx context.Context, a *Agent, e Event, run func() (T, 
 		e.Duration = time.Since(start)
 		e.Err = err
 		a.observe(ctx, e)
-		if err == nil || ctx.Err() != nil || a.config.Recover == nil {
+		var limit *InputBudgetError
+		if err == nil || ctx.Err() != nil || a.config.Recover == nil || (e.Operation == "model" && errors.As(err, &limit)) {
 			return r, err
 		}
 		delay, retry := a.config.Recover(ctx, e, attempt)
@@ -226,7 +241,7 @@ func withRecovery[T any](ctx context.Context, a *Agent, e Event, run func() (T, 
 		}
 	}
 }
-func (a *Agent) reply(ctx context.Context, t Turn, messages []Message, tools []ToolSpec, focus string, onText func(string) error) (Message, error) {
+func (a *Agent) reply(ctx context.Context, t Turn, messages []Message, tools []ToolSpec, focus string, onText func(string) error, budget modelInputBudget) (Message, error) {
 	for _, f := range a.config.Filters {
 		var err error
 		child, trace := a.startSpan(ctx, "agent.conversation.filter", "agent.filter.duration", map[string]any{"message_count_before": len(messages)}, nil)
@@ -251,10 +266,10 @@ func (a *Agent) reply(ctx context.Context, t Turn, messages []Message, tools []T
 		}
 		messages = append(prefix, enhanced...)
 	}
-	send := func(ctx context.Context, r ModelRequest) (Message, error) { return a.sendModel(ctx, r, onText) }
+	send := func(ctx context.Context, r ModelRequest) (Message, error) { return a.sendModel(ctx, r, onText, budget) }
 	if len(a.config.Middleware) > 0 {
 		send = func(ctx context.Context, r ModelRequest) (Message, error) {
-			return a.sendModel(ctx, r.splitSystem(), onText)
+			return a.sendModel(ctx, r.splitSystem(), onText, budget)
 		}
 		for _, mw := range slices.Backward(a.config.Middleware) {
 			next := send

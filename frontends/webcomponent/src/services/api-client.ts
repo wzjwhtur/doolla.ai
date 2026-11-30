@@ -70,6 +70,13 @@ export class DoollaApiClient {
     this.customHeaders = { ...config.customHeaders };
   }
 
+  // Endpoints are relative to the API mount, even when their configured
+  // default starts with a slash. Fully qualified overrides keep their origin.
+  private endpointUrl(endpoint: string): string {
+    if (/^(?:https?|wss?):\/\//i.test(endpoint) || !this.baseUrl) return endpoint;
+    return this.baseUrl.replace(/\/+$/, '') + '/' + endpoint.replace(/^\/+/, '');
+  }
+
   /**
    * Update custom headers (e.g., for authentication)
    */
@@ -100,9 +107,7 @@ export class DoollaApiClient {
    * Send message using Server-Sent Events (SSE) streaming
    */
   async *streamChat(request: ChatRequest): AsyncGenerator<ChatStreamChunk, void, unknown> {
-    const url = this.sseEndpoint.startsWith('http')
-      ? this.sseEndpoint
-      : `${this.baseUrl}${this.sseEndpoint}`;
+    const url = this.endpointUrl(this.sseEndpoint);
 
     console.log('[DoollaApiClient] SSE streaming to URL:', url);
     console.log('[DoollaApiClient] SSE endpoint config:', {
@@ -164,26 +169,10 @@ export class DoollaApiClient {
    */
   createWebSocketConnection(): Promise<WebSocket> {
     return new Promise((resolve, reject) => {
-      let wsUrl: string;
-
-      if (this.wsEndpoint.startsWith('ws://') || this.wsEndpoint.startsWith('wss://')) {
-        // Absolute WebSocket URL provided
-        wsUrl = this.wsEndpoint;
-      } else {
-        // Relative path - construct from baseUrl
-        if (this.baseUrl) {
-          // Parse baseUrl to extract host and convert http(s) to ws(s)
-          const baseUrlObj = new URL(this.baseUrl);
-          const wsProtocol = baseUrlObj.protocol === 'https:' ? 'wss:' : 'ws:';
-          wsUrl = `${wsProtocol}//${baseUrlObj.host}${this.wsEndpoint}`;
-        } else {
-          // Fallback to window.location
-          const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-          wsUrl = `${protocol}//${window.location.host}${this.wsEndpoint}`;
-        }
-      }
-
-      const ws = new WebSocket(wsUrl);
+      const url = new URL(this.endpointUrl(this.wsEndpoint), typeof document === 'undefined' ? undefined : document.baseURI);
+      if (url.protocol === 'http:') url.protocol = 'ws:';
+      if (url.protocol === 'https:') url.protocol = 'wss:';
+      const ws = new WebSocket(url.href);
 
       const cleanup = () => {
         clearTimeout(timer);
@@ -285,9 +274,7 @@ export class DoollaApiClient {
    * Send message using polling (fallback option)
    */
   async sendPollMessage(request: ChatRequest): Promise<ChatResponse> {
-    const url = this.pollEndpoint.startsWith('http')
-      ? this.pollEndpoint
-      : `${this.baseUrl}${this.pollEndpoint}`;
+    const url = this.endpointUrl(this.pollEndpoint);
     const response = await fetch(url, {
       method: 'POST',
       ...this.httpOptions(url),

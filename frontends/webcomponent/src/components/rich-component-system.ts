@@ -1275,7 +1275,7 @@ export class ChartComponentRenderer extends BaseComponentRenderer {
 
     // The ChartComponent.data field contains the Plotly figure directly
     // Structure: component.data = { data: [...traces...], layout: {...}, title: "...", config: {...} }
-    const { data: plotlyData, layout, title, config = {} } = component.data;
+    const { data: plotlyData, layout, title, description, config = {} } = component.data;
 
     console.log('ChartComponentRenderer: Received component.data:', component.data);
     console.log('ChartComponentRenderer: plotlyData:', plotlyData);
@@ -1292,18 +1292,27 @@ export class ChartComponentRenderer extends BaseComponentRenderer {
         chartElement.theme = doollaChat.getAttribute('theme') || 'dark';
       }
 
-      // Wrap in container with optional title
-      if (title) {
-        container.innerHTML = `
-          <div class="chart-header">
-            <h3 class="chart-title">${title}</h3>
-          </div>
-          <div class="chart-content"></div>
-        `;
-        container.querySelector('.chart-content')?.appendChild(chartElement);
-      } else {
-        container.appendChild(chartElement);
+      if (title || description) {
+        const header = document.createElement('div');
+        header.className = 'chart-header';
+        if (title) {
+          const heading = document.createElement('h3');
+          heading.className = 'chart-title';
+          heading.textContent = title;
+          header.append(heading);
+        }
+        if (description) {
+          const notice = document.createElement('p');
+          notice.className = 'chart-description';
+          notice.textContent = description;
+          header.append(notice);
+        }
+        container.append(header);
       }
+      const content = document.createElement('div');
+      content.className = 'chart-content';
+      content.append(chartElement);
+      container.append(content);
 
       // Set data AFTER the element is in the DOM
       // This ensures the web component is fully initialized

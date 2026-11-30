@@ -112,7 +112,7 @@ func TestAuditOptInAndSinkFailure(t *testing.T) {
 	if err := a.Chat(t.Context(), User{ID: "u"}, "chat", "q", func(Component) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if len(captured) != 1 || captured[0].Type != AuditAIResponse || captured[0].ResponseText == nil || *captured[0].ResponseText != "full text" || failures != 1 {
+	if len(captured) != 2 || captured[0].Type != AuditAIResponse || captured[0].ResponseText == nil || *captured[0].ResponseText != "full text" || captured[1].Type != AuditFinalAnswer || captured[1].ResponseText == nil || *captured[1].ResponseText != "full text" || failures != 2 {
 		t.Fatal(captured, failures)
 	}
 }

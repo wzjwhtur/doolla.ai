@@ -1,6 +1,7 @@
 {
   "openapi": "3.1.0",
   "info": {"title": "Doolla Chat API", "version": "2"},
+  "servers": [{"url": "."}],
   "paths": {
     "/health": {
       "get": {

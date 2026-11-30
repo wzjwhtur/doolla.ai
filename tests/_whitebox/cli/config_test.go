@@ -280,3 +280,40 @@ func TestEmbeddingModeReportedAtStartup(t *testing.T) {
 		})
 	}
 }
+
+func TestModelInputBudgetSources(t *testing.T) {
+	for _, tc := range []struct {
+		name, env, config string
+		args              []string
+		want              int
+	}{
+		{"default", "", "", nil, 0},
+		{"environment", "640", "", nil, 640},
+		{"file over environment", "640", "max-input-bytes: 1024", nil, 1024},
+		{"explicit zero over file", "640", "max-input-bytes: 1024", []string{"-max-input-bytes=0"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DOOLLA_MAX_INPUT_BYTES", tc.env)
+			flags := flag.NewFlagSet("test", flag.ContinueOnError)
+			limit := flags.Int("max-input-bytes", 0, "")
+			if err := flags.Parse(tc.args); err != nil {
+				t.Fatal(err)
+			}
+			if tc.config != "" {
+				if err := applyConfig(flags, configFile(t, tc.config)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := applyTypedEnv(flags); err != nil {
+				t.Fatal(err)
+			}
+			if *limit != tc.want {
+				t.Fatalf("got %d bytes, want %d", *limit, tc.want)
+			}
+		})
+	}
+	t.Setenv("DOOLLA_MAX_INPUT_BYTES", "-1")
+	if err := Run(t.Context(), []string{"-locale=en"}, io.Discard); err == nil || !strings.Contains(err.Error(), "max-input-bytes") {
+		t.Fatalf("unexpected startup error: %v", err)
+	}
+}

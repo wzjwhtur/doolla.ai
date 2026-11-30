@@ -41,7 +41,7 @@ func TestEmbeddedBrowserAuthentication(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"chunks":[]}`)
 	}))
-	defer foreign.Close()
+	t.Cleanup(foreign.Close)
 	agent, err := doolla.NewAgent(&doolla.MockModel{Response: "Confirmed"}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -110,23 +110,8 @@ try {
 		finished <- string(body)
 	})
 	host := httptest.NewServer(mux)
-	defer host.Close()
-	command := exec.CommandContext(ctx, chrome, "--headless", "--disable-gpu", "--disable-extensions", "--disable-background-networking", "--user-data-dir="+t.TempDir(), host.URL+"/verify")
-	if err := command.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		// Let Chrome stop its profile writers before testing removes the directory.
-		_ = command.Process.Signal(os.Interrupt)
-		stopped := make(chan struct{})
-		go func() { _ = command.Wait(); close(stopped) }()
-		select {
-		case <-stopped:
-		case <-time.After(4 * time.Second):
-			cancel()
-			<-stopped
-		}
-	}()
+	t.Cleanup(host.Close)
+	openTestBrowser(t, chrome, host.URL+"/verify")
 	select {
 	case result := <-finished:
 		if strings.TrimSpace(result) != "passed" {
@@ -135,4 +120,24 @@ try {
 	case <-ctx.Done():
 		t.Fatal("browser acceptance:", ctx.Err())
 	}
+}
+
+// Keep the browser alive while the test awaits real HTTP and WebSocket events.
+func openTestBrowser(t *testing.T, chrome, url string) {
+	t.Helper()
+	command := exec.Command(chrome, "--headless", "--disable-gpu", "--disable-extensions", "--disable-background-networking", "--user-data-dir="+t.TempDir(), url)
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = command.Process.Signal(os.Interrupt)
+		stopped := make(chan struct{})
+		go func() { _ = command.Wait(); close(stopped) }()
+		select {
+		case <-stopped:
+		case <-time.After(4 * time.Second):
+			_ = command.Process.Kill()
+			<-stopped
+		}
+	})
 }

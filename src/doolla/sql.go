@@ -147,7 +147,7 @@ func (s SQLTool) Run(ctx context.Context, u User, raw json.RawMessage) (ToolResu
 		}
 		prefix := "query_results_"
 		if result.Truncated {
-			prefix += "preview_"
+			prefix = sqlPreviewPrefix
 		}
 		filename = prefix + newID() + ".csv"
 		if err := files.Write(u, filename, []byte(text)); err != nil {
@@ -225,6 +225,9 @@ func exactBrowserNumber(v any) string {
 	}
 	return ""
 }
+
+// The generated name retains partial-result provenance when a CSV is reopened in a later turn.
+const sqlPreviewPrefix = "query_results_preview_"
 
 type SQLResult struct {
 	Columns  []string

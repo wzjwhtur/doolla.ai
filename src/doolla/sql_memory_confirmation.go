@@ -34,10 +34,13 @@ func (p *sqlConfirmations) offer(ctx context.Context, t Turn, question string, r
 	p.mu.Unlock()
 	label := i18n.T(ctx, "server.memory.confirm_sql")
 	detail := i18n.T(ctx, "server.memory.confirm_result")
-	if slices.Contains(t.UIFeatures, "sql_query") {
+	if !t.FinalAnswerOnly && slices.Contains(t.UIFeatures, "sql_query") {
 		detail = r.statement
 	}
-	return Component{Type: "card", Data: map[string]any{"title": label, "content": question + "\n\n" + detail, "markdown": false, "actions": []map[string]string{{"label": label, "action": "/confirm-sql " + candidate.id, "variant": "primary"}}}}
+	if !t.FinalAnswerOnly {
+		detail = question + "\n\n" + detail
+	}
+	return Component{Type: "card", Data: map[string]any{"title": label, "content": detail, "markdown": false, "actions": []map[string]string{{"label": label, "action": "/confirm-sql " + candidate.id, "variant": "primary"}}}}
 }
 
 func (p *sqlConfirmations) find(id string, t Turn) (sqlCandidate, int) {
@@ -72,12 +75,12 @@ func (a *Agent) canConfirmSQL(u User) bool {
 	return ok && builtin
 }
 
-func (a *Agent) confirmSQL(ctx context.Context, t Turn, id string, emit func(Component) error) error {
+func (a *Agent) confirmSQL(ctx context.Context, t Turn, id string, output *turnOutput) error {
 	allowed := a.canConfirmSQL(t.User)
 	c, index := a.confirmations.find(id, t)
 	if !allowed || index < 0 {
 		recordTurnOutcome(ctx, failedOutcome("sql_confirmation_unavailable"))
-		return emit(textComponent(i18n.T(ctx, "server.memory.confirm_unavailable")))
+		return output.answer(textComponent(i18n.T(ctx, "server.memory.confirm_unavailable")))
 	}
 	if !c.saved {
 		// The agent serializes turns for one user/conversation. Reuse the ID even
@@ -89,18 +92,18 @@ func (a *Agent) confirmSQL(ctx context.Context, t Turn, id string, emit func(Com
 		approval := &sqlApproval{sqlCandidate: c}
 		child := context.WithValue(ctx, sqlApprovalKey{}, approval)
 		call := wireCall(newID(), "save_question_tool_args", string(args))
-		result, completed, err := a.executeCall(child, t, call, emit, &turnEvidence{})
+		result, completed, err := a.executeCall(child, t, call, output.activity, &turnEvidence{})
 		if err != nil {
 			return err
 		}
 		if completed != nil {
-			if err := emit(*completed); err != nil {
+			if err := output.activity(*completed); err != nil {
 				return err
 			}
 		}
 		if !approval.persisted || result.Error != "" {
 			recordTurnOutcome(ctx, failedOutcome("sql_confirmation_denied"))
-			return emit(textComponent(i18n.T(ctx, "server.memory.confirm_denied")))
+			return output.answer(textComponent(i18n.T(ctx, "server.memory.confirm_denied")))
 		}
 		a.confirmations.mu.Lock()
 		if a.confirmations.slots[index].id == id {
@@ -108,7 +111,7 @@ func (a *Agent) confirmSQL(ctx context.Context, t Turn, id string, emit func(Com
 		}
 		a.confirmations.mu.Unlock()
 	}
-	return emit(textComponent(i18n.T(ctx, "server.memory.saved_id", c.id)))
+	return output.answer(textComponent(i18n.T(ctx, "server.memory.saved_id", c.id)))
 }
 
 func sqlMemoryArgs(args json.RawMessage) bool {

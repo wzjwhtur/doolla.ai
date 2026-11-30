@@ -25,6 +25,7 @@ type turnEvidence struct {
 	verbatim           string
 	fileSaved          bool
 	queries            []sqlReceipt
+	chartPreviewRows   []int
 }
 
 type sqlReceipt struct {
@@ -81,6 +82,30 @@ func (e *turnEvidence) recordSQL(call ToolCall, statement string, ran bool, rowC
 		result.Component = &published
 	}
 	e.queries = append(e.queries, r)
+}
+
+// Read the receipt both before and after hooks: final text can disclose a
+// preview only if the executed chart and its approved result agree.
+func chartPreviewSize(result ToolResult) int {
+	rows, _ := result.Metadata["rows"].(int)
+	if rows > 0 && result.Error == "" && result.Metadata["truncated"] == true && result.Component != nil && result.Component.Type == "chart" && result.Component.Data["truncated"] == true {
+		return rows
+	}
+	return 0
+}
+
+func (e turnEvidence) withChartNotice(ctx context.Context, text string) string {
+	if len(e.chartPreviewRows) == 0 {
+		return text
+	}
+	notice := i18n.T(ctx, "server.chart.partial_data")
+	if strings.Contains(text, notice) {
+		return text
+	}
+	if len(e.chartPreviewRows) == 1 && strings.Contains(text, i18n.T(ctx, "server.query.limited", e.chartPreviewRows[0])) {
+		return text
+	}
+	return text + "\n\n" + notice
 }
 
 func (e turnEvidence) hasQueryResult() bool {
