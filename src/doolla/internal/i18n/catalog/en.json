@@ -13,6 +13,7 @@
   "server.memory.confirm_unavailable": "This SQL confirmation is unavailable or has expired.",
   "server.memory.confirm_required": "The user must confirm the executed SQL using the confirmation action.",
   "cli.error.sql_limits": "sql-max-rows and sql-max-bytes must be positive",
+  "cli.error.trino_dsn": "Trino requires a coordinator DSN (-dsn or DOOLLA_DSN)",
   "cli.error.database": "database connection failed",
   "cli.error.replay_bounds": "replay retention and limits must be non-negative",
   "cli.error.duckdb_option": "-duckdb-init-sql requires -database duckdb",

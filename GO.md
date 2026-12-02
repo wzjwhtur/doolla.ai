@@ -30,7 +30,9 @@ Open `http://127.0.0.1:8000`. The mock provider demonstrates the chat protocol. 
 
 Set `-model-url` to the provider's base URL. The CLI reads `DOOLLA_API_KEY` or the provider's usual API-key environment variable. The SDK's `NewModel(ModelConfig{...})` also accepts an HTTP client, temperature, maximum output tokens and provider-specific settings. `StreamingModel.Stream` provides incremental text and assembles the assistant's tool calls.
 
-`-dsn` opens an existing SQLite file read-only. Relative file paths resolve from the directory where you launch the binary. For `go -C src/doolla run ./cmd/doolla`, that directory is `src/doolla/`. Pass `-sqlite-writable` to enable writes and creation of a missing database. With another backend, select its driver at build time and use its native DSN. DuckDB, PostgreSQL, MySQL, MSSQL, BigQuery, ClickHouse, Hive, Oracle, Presto and Snowflake are available in the optional driver module. Hive accepts native HiveServer2 Thrift connections via a `hive://` DSN and existing ODBC data sources via their configured DSN. [Driver builds and DSN examples](src/doolla/integrations/database/README.md)
+`-dsn` opens an existing SQLite file read-only. Relative file paths resolve from the directory where you launch the binary. For `go -C src/doolla run ./cmd/doolla`, that directory is `src/doolla/`. Pass `-sqlite-writable` to enable writes and creation of a missing database. With another backend, select its driver at build time and use its native DSN. DuckDB, PostgreSQL, MySQL, MSSQL, BigQuery, ClickHouse, Hive, Oracle, Presto, Trino and Snowflake are available in the optional driver module. Hive accepts native HiveServer2 Thrift connections via a `hive://` DSN and existing ODBC data sources via their configured DSN. [Driver builds and DSN examples](src/doolla/integrations/database/README.md)
+
+Build the standard Trino backend with `go -C src/doolla/integrations/database/drivers build -tags doolla_trino ./cmd/doolla-db` and set `DOOLLA_DATABASE=trino` and a coordinator URL in `DOOLLA_DSN`.
 
 ## Identity, conversations and memory
 

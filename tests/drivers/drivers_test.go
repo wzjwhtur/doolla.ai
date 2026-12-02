@@ -17,7 +17,7 @@ import (
 // Set each DOOLLA_TEST_DSN_<BACKEND> and compile its tag to verify a live
 // server using exactly the opener the CLI uses. Each probe is read-only.
 func TestLiveBackends(t *testing.T) {
-	for _, backend := range []string{"bigquery", "clickhouse", "duckdb", "hive", "mssql", "mysql", "oracle", "postgres", "presto", "snowflake"} {
+	for _, backend := range []string{"bigquery", "clickhouse", "duckdb", "hive", "mssql", "mysql", "oracle", "postgres", "presto", "snowflake", "trino"} {
 		t.Run(backend, func(t *testing.T) {
 			dsn, ok := os.LookupEnv("DOOLLA_TEST_DSN_" + strings.ToUpper(backend))
 			if !ok {

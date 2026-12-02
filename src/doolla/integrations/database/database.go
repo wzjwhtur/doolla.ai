@@ -29,6 +29,10 @@ func Open(backend, dsn string) (*sql.DB, error) {
 		if address, native := strings.CutPrefix(dsn, "hive://"); native {
 			driver, dsn = "hive", address
 		}
+	case "trino":
+		if slices.Contains(sql.Drivers(), "doolla-trino") {
+			driver = "doolla-trino"
+		}
 	case "presto":
 		if slices.Contains(sql.Drivers(), "doolla-presto") {
 			driver = "doolla-presto"

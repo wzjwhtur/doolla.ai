@@ -213,6 +213,9 @@ func run(ctx context.Context, args []string, output io.Writer, open MemoryOpener
 	}
 	tools := doolla.MemoryToolsWithRecall(store, toolRecall)
 	artifacts := doolla.Artifacts{Directory: filepath.Join(*dir, "files")}
+	if strings.EqualFold(strings.TrimSpace(*backend), "trino") && strings.TrimSpace(*dsn) == "" {
+		return errors.New(i18n.T(ctx, "cli.error.trino_dsn"))
+	}
 	if *dsn != "" || strings.EqualFold(*backend, "duckdb") {
 		var db *sql.DB
 		if *backend == "sqlite" {

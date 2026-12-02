@@ -49,5 +49,5 @@ DOOLLA_TEST_DSN_DUCKDB='' go test -tags doolla_duckdb -run TestLiveBackends -v .
 The Presto protocol test exercises the driver's HTTP submission and pagination using an in-process HTTP server. A `DOOLLA_TEST_DSN_PRESTO` additionally exercises a real cluster. Building with all ten tags also verifies that every driver is registered in the same process.
 
 ```sh
-go test -mod=readonly -tags 'doolla_bigquery doolla_clickhouse doolla_duckdb doolla_hive doolla_mssql doolla_mysql doolla_oracle doolla_postgres doolla_presto doolla_snowflake' ./tests/drivers
+go test -mod=readonly -tags 'doolla_bigquery doolla_clickhouse doolla_duckdb doolla_hive doolla_mssql doolla_mysql doolla_oracle doolla_postgres doolla_presto doolla_snowflake doolla_trino' ./tests/drivers
 ```
