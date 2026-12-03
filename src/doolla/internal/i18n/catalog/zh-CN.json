@@ -13,6 +13,7 @@
   "server.memory.confirm_unavailable": "此 SQL 确认不可用或已过期。",
   "server.memory.confirm_required": "请由用户通过确认按钮保存实际执行的 SQL。",
   "cli.error.sql_limits": "sql-max-rows 和 sql-max-bytes 必须大于零",
+  "cli.error.trino_dsn": "Trino 需要协调器连接串（-dsn 或 DOOLLA_DSN）",
   "cli.error.database": "数据库连接失败",
   "cli.error.replay_bounds": "重放保留时间和容量限制必须为非负值",
   "cli.error.duckdb_option": "-duckdb-init-sql 需要 -database duckdb",

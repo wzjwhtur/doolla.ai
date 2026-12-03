@@ -7,6 +7,7 @@
 | 离线体验聊天界面 | `go -C src/doolla run ./cmd/doolla -provider mock`，打开终端打印的地址 |
 | 用本地模型查询 SQLite、导出 CSV 和绘图 | [中文使用指南](../docs/guide/使用指南.md) |
 | 查询 MES 工单总数和不同工单号数量 | [MES Go 示例](./mes) 和[本地启动参数](../docs/guide/使用指南.md) |
+| 在一条 SQL 中关联 MES 工单与 Oracle 字典 | [Trino 跨数据源示例](trino-oracle/README.md) |
 | 沿用 SemaCortex 的模型、SQL Server、Milvus 和记忆召回设置 | [配置示例与启动说明](./semacortex/README.md) |
 | 在 Go 服务中接入模型、数据库和已认证用户 | [可编译的 Go SDK 示例](../docs/guide/Go-SDK接入.md) |
 | 将数据查询、图表和任务面板嵌入业务网页 | [HTTP 与网页接入](../docs/guide/HTTP与网页接入.md) |

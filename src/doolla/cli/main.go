@@ -213,6 +213,9 @@ func run(ctx context.Context, args []string, output io.Writer, open MemoryOpener
 	}
 	tools := doolla.MemoryToolsWithRecall(store, toolRecall)
 	artifacts := doolla.Artifacts{Directory: filepath.Join(*dir, "files")}
+	if strings.EqualFold(strings.TrimSpace(*backend), "trino") && strings.TrimSpace(*dsn) == "" {
+		return errors.New(i18n.T(ctx, "cli.error.trino_dsn"))
+	}
 	if *dsn != "" || strings.EqualFold(*backend, "duckdb") {
 		var db *sql.DB
 		if *backend == "sqlite" {
@@ -242,6 +245,9 @@ func run(ctx context.Context, args []string, output io.Writer, open MemoryOpener
 		}
 		tools = append(tools, doolla.Registration{Tool: doolla.SQLTool{DB: db, Artifacts: &artifacts, Limits: doolla.SQLResultLimits{MaxRows: *maxRows, MaxBytes: *maxBytes}}}, doolla.Registration{Tool: doolla.VisualizationTool{Artifacts: artifacts}})
 		switch strings.ToLower(strings.TrimSpace(*backend)) {
+		case "trino":
+			// The coordinator parses the entire join, including references to Oracle and SQL Server.
+			cfg.SystemPrompt += ` Use Trino SQL across catalogs. Preserve the exact catalog.schema.table names supplied by the user or returned by metadata. When the tables, columns, and join keys are given, run the requested SELECT directly. For missing metadata, use SHOW CATALOGS, SHOW SCHEMAS FROM catalog, SHOW TABLES FROM catalog.schema, or DESCRIBE catalog.schema.table at the appropriate level.`
 		case "mssql", "sqlserver":
 			tools = append(tools, doolla.Registration{Tool: database.MSSQLSchemaTool{DB: db}})
 			database.ConfigureMSSQLRetry(&cfg)

@@ -13,7 +13,7 @@ func TestOpenErrors(t *testing.T) {
 	}
 	// This package links no drivers; registration belongs to its caller.
 	for _, tc := range []struct{ backend, tag string }{
-		{" PostgreSQL ", "postgres"}, {"SQLSERVER", "mssql"}, {"Hive", "hive"},
+		{" PostgreSQL ", "postgres"}, {"SQLSERVER", "mssql"}, {"Hive", "hive"}, {"Trino", "trino"},
 	} {
 		if _, err := database.Open(tc.backend, ""); err == nil || !strings.Contains(err.Error(), "doolla_"+tc.tag) {
 			t.Errorf("Open(%q) error = %v", tc.backend, err)
