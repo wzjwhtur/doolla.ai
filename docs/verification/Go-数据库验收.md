@@ -65,7 +65,7 @@ DSN 形式及 DuckDB SDK 和 CLI 参数见[数据库驱动说明](../../src/dool
 
 ### 标准 Trino 数据源验收
 
-使用独立端口和本地记忆目录，从源码发行包构建 `doolla_trino doolla_mssql` 双驱动服务。用 Trino CLI 先取得基准，再在 Chrome 中发送中文问题，对照实际的 `run_sql`、SSE 结果表及最终答复。验证了工单行数与去重数、另一张业务表的零计数，以及两个 SQL Server catalog 之间的去重关联；不存在的表在思考过程中显示工具失败，答复提示本轮未取得结果。现场没有 Oracle catalog，SQL Server 与 Oracle 的异构关联仍需具备该环境时验收。
+使用独立端口和本地记忆目录，从源码发行包构建 `doolla_trino doolla_mssql` 双驱动服务。用 Trino CLI 先取得基准，再在 Chrome 中发送中文问题，对照实际的 `run_sql`、SSE 结果表及最终答复。验证了工单行数与去重数、另一张业务表的零计数，以及两个 SQL Server catalog 之间的去重关联；不存在的表在思考过程中显示工具失败，答复提示本轮未取得结果。该轮覆盖同一 SQL Server 的两个 catalog。
 
 在同一台客户端预热连接后，对同一张表交替从 SQL Server 和 Trino 各执行 20 次，统计从提交 SQL 到读完结果的时间（毫秒）。两条路径每次计数均相同。
 
@@ -80,3 +80,12 @@ DSN 形式及 DuckDB SDK 和 CLI 参数见[数据库驱动说明](../../src/dool
 export DOOLLA_TEST_DSN_TRINO='http://analyst@127.0.0.1:18080?catalog=mes&schema=dbo'
 go test -race -tags doolla_trino ./tests/drivers -run 'TestTrino|TestLiveBackends/trino'
 ```
+
+
+### Oracle 与 SQL Server 的异构关联
+
+2026 年 12 月 3 日，本机 18109 使用 Trino 484 读取 MES SQL Server 和独立的 Oracle AI Database Free Lite 23.26.4.0.0（FREEPDB1）。Oracle 存放四行验收分类字典，连接账号只有显式的 `CREATE SESSION` 和字典表的 `SELECT` 授权。
+
+SQL Server 直连基准与 Go `run_sql` 的跨库结果一致：正数量工单 4,379 条、零数量工单 1 条。SQL Server、Oracle 和 Trino 的 Go 直连探针均通过。Chrome 对 18109 的自然语言问数完成四次 `run_sql` 调用，该轮最终状态为 `succeeded`，结果表和中文答复均包含 `POSITIVE` 4,379 和 `ZERO` 1。Trino 记录的跨库查询 ID 为 `20261203_033321_00023_jfnyu`。计数反映验收时点的数据。
+
+接入配置、测试字典、查询 SQL、自动比对命令及 Oracle 直连的长口令限制见 [Trino 与 Oracle 示例](../../examples/trino-oracle/README.md)。
