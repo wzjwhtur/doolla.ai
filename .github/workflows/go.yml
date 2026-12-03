@@ -1,0 +1,88 @@
+name: Doolla CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      live_databases:
+        description: Run the Oracle and SQL Server acceptance tests
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  DB_TAGS: doolla_trino doolla_mssql doolla_oracle
+
+jobs:
+  go:
+    name: Go checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: '**/go.sum'
+      - name: Check SDK and workspace
+        run: |
+          go -C src/doolla vet ./...
+          go -C src/doolla test -race ./...
+          go test -race ./...
+          go -C src/doolla/integrations/chromalocal test ./...
+      - name: Test and build database drivers
+        run: |
+          go -C src/doolla/integrations/database/drivers test -race -tags "$DB_TAGS" ./...
+          go test -race -tags "$DB_TAGS" ./tests/drivers
+          go -C src/doolla/integrations/database/drivers build -tags "$DB_TAGS" -o "$RUNNER_TEMP/doolla-db" ./cmd/doolla-db
+
+  web:
+    name: Web checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Build and test the web component
+        run: |
+          npm ci --prefix src/doolla/web_components
+          node frontends/webcomponent/scripts/generate-catalog.mjs --check
+          npm run build --prefix src/doolla/web_components
+          npm test --prefix frontends/webcomponent
+
+  live:
+    name: Database acceptance
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.live_databases
+    needs: [go, web]
+    runs-on: [self-hosted, doolla-db-test]
+    environment: db-acceptance
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Verify real connections and the cross-catalog join
+        shell: bash
+        env:
+          DOOLLA_TEST_DSN_TRINO: ${{ secrets.DOOLLA_TEST_DSN_TRINO }}
+          DOOLLA_TEST_DSN_MSSQL: ${{ secrets.DOOLLA_TEST_DSN_MSSQL }}
+          DOOLLA_TEST_DSN_ORACLE: ${{ secrets.DOOLLA_TEST_DSN_ORACLE }}
+          DOOLLA_TEST_TRINO_ORACLE_MES: '1'
+        run: |
+          : "${DOOLLA_TEST_DSN_TRINO:?missing Trino test DSN}"
+          : "${DOOLLA_TEST_DSN_MSSQL:?missing SQL Server test DSN}"
+          : "${DOOLLA_TEST_DSN_ORACLE:?missing Oracle test DSN}"
+          go test -mod=readonly -count=1 -v -tags "$DB_TAGS" -run '^(TestLiveTrinoOracleMESJoin|TestLiveBackends)$/^(mssql|oracle|trino)$' ./tests/drivers
