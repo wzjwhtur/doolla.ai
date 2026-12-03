@@ -9,6 +9,13 @@ import (
 func (s *Server) resolveUser(w http.ResponseWriter, r *http.Request) (User, error) {
 	ctx, trace := s.agent.startSpan(r.Context(), "agent.user_resolution", "agent.user_resolution.duration", map[string]any{"has_context": true}, nil)
 	user, err := s.resolve(w, r.WithContext(ctx))
+	if s.options.DataAccess != nil {
+		if err != nil || user.ID == "" {
+			err = errAccessIdentity
+		} else {
+			user, err = s.options.DataAccess.BindUser(user)
+		}
+	}
 	if stores, ok := s.agent.config.Memory.(*TenantMemoryStore); ok && err == nil {
 		_, err = stores.ForUser(user)
 	}

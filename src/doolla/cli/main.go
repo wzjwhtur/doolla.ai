@@ -94,6 +94,8 @@ func run(ctx context.Context, args []string, output io.Writer, open MemoryOpener
 	audit := flags.Bool("audit", false, i18n.Format(i18n.English, "cli.flag.audit"))
 	logTimings := flags.Bool("log-timings", false, i18n.Format(i18n.English, "cli.flag.log-timings"))
 	var options doolla.ServerOptions
+	var accessFlags accessOptions
+	accessFlags.register(flags)
 	flags.DurationVar(&options.Replay.Retention, "replay-retention", 0, i18n.Format(i18n.English, "cli.flag.replay-retention"))
 	flags.IntVar(&options.Replay.MaxEntries, "replay-max-entries", 0, i18n.Format(i18n.English, "cli.flag.replay-max-entries"))
 	flags.IntVar(&options.Replay.MaxInFlight, "replay-max-in-flight", 0, i18n.Format(i18n.English, "cli.flag.replay-max-in-flight"))
@@ -213,13 +215,15 @@ func run(ctx context.Context, args []string, output io.Writer, open MemoryOpener
 	}
 	tools := doolla.MemoryToolsWithRecall(store, toolRecall)
 	artifacts := doolla.Artifacts{Directory: filepath.Join(*dir, "files")}
-	if strings.EqualFold(strings.TrimSpace(*backend), "trino") && strings.TrimSpace(*dsn) == "" {
+	if strings.EqualFold(strings.TrimSpace(*backend), "trino") && strings.TrimSpace(*dsn) == "" && accessFlags.routesFile == "" {
 		return errors.New(i18n.T(ctx, "cli.error.trino_dsn"))
 	}
+	var db *sql.DB
 	if *dsn != "" || strings.EqualFold(*backend, "duckdb") {
-		var db *sql.DB
 		if *backend == "sqlite" {
-			cfg.SystemPrompt += " The database is SQLite. You can inspect sqlite_schema for table definitions."
+			if accessFlags.dir == "" {
+				cfg.SystemPrompt += " The database is SQLite. You can inspect sqlite_schema for table definitions."
+			}
 			if *writable {
 				db, err = doolla.OpenWritableSQLite(*dsn)
 			} else {
@@ -231,7 +235,9 @@ func run(ctx context.Context, args []string, output io.Writer, open MemoryOpener
 			} else {
 				db, err = database.Open(*backend, *dsn)
 			}
-			cfg.SystemPrompt += " The database dialect is " + *backend + "."
+			if accessFlags.dir == "" {
+				cfg.SystemPrompt += " The database dialect is " + *backend + "."
+			}
 		}
 		if err != nil {
 			return err
@@ -243,6 +249,25 @@ func run(ctx context.Context, args []string, output io.Writer, open MemoryOpener
 		if err != nil {
 			return fmt.Errorf("%s: %w", i18n.T(ctx, "cli.error.database"), err)
 		}
+	}
+	limits := doolla.SQLResultLimits{MaxRows: *maxRows, MaxBytes: *maxBytes}
+	managed, closeAccess, err := accessFlags.open(ctx, db, *backend, &artifacts, limits, &options)
+	if err != nil {
+		return err
+	}
+	defer closeAccess()
+	if managed != nil {
+		// Register only governed discovery and execution. In particular the
+		// SQL Server schema-first hook owns a raw pool and must not run here.
+		scopedMemory := managed.Memory(store)
+		cfg.Memory = scopedMemory
+		tools = doolla.MemoryToolsWithRecall(scopedMemory, toolRecall)
+		tools = append(tools, doolla.Registration{Tool: doolla.SQLTool{Runner: managed, Artifacts: &artifacts, Limits: limits}}, doolla.Registration{Tool: managed.SchemaTool()}, doolla.Registration{Tool: doolla.VisualizationTool{Artifacts: &artifacts}})
+		if managed.HasDialect("mssql") {
+			tools = append(tools, doolla.Registration{Tool: managed.MSSQLSchemaTool()})
+		}
+		cfg.SystemPrompt += " Use inspect_data_schema for authorized data routes, tables and columns. Query only those fully-qualified names with run_sql. Specify the route returned by discovery. The server applies the requested data scope attached to the user's message. Preserve its column names and values exactly if you repeat it in the tool call. When no structured scope is supplied, include all explicitly requested factories or departments in scope. Report the returned authorized coverage with aggregates. Access denied is distinct from a zero count."
+	} else if db != nil {
 		tools = append(tools, doolla.Registration{Tool: doolla.SQLTool{DB: db, Artifacts: &artifacts, Limits: doolla.SQLResultLimits{MaxRows: *maxRows, MaxBytes: *maxBytes}}}, doolla.Registration{Tool: doolla.VisualizationTool{Artifacts: artifacts}})
 		switch strings.ToLower(strings.TrimSpace(*backend)) {
 		case "trino":
@@ -292,6 +317,11 @@ In the answer, name the inspected tables or state their scope. Distinguish decla
 			options.AllowedOrigins = append(options.AllowedOrigins, o)
 		}
 	}
+	resolver, closeLogin, err := accessFlags.userResolver(resolver, *addr, output, &options)
+	if err != nil {
+		return err
+	}
+	defer closeLogin()
 	srv := http.Server{Handler: doolla.NewServerWithOptions(agent, resolver, options), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, BaseContext: func(net.Listener) context.Context { return ctx }}
 	listener, err := net.Listen("tcp", *addr)
 	if err != nil {

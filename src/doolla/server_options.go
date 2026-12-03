@@ -12,6 +12,13 @@ import (
 type ServerOptions struct {
 	Replay         ReplayOptions
 	AllowedOrigins []string
+	// Defaults to the agent's governed SQLTool. An explicit DataAccess must
+	// be the same instance. Trusted identity comes from UserResolver.
+	DataAccess  *DataAccess
+	QueryLimits SQLResultLimits
+	ResultFiles ResultFiles
+	Admin       UserHandler
+	AdminLogin  http.Handler
 }
 
 func allowedOrigin(origins []string, origin string) bool {

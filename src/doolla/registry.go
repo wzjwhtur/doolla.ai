@@ -27,6 +27,9 @@ type ToolRegistry struct {
 	mu            sync.RWMutex
 	entries       map[string]registeredTool
 	order         []string
+	dataAccess    *DataAccess
+	hasRawSQL     bool
+	policyPinned  bool
 	TransformArgs func(context.Context, User, Tool, json.RawMessage) (json.RawMessage, error)
 }
 
@@ -61,11 +64,14 @@ func (r *ToolRegistry) Register(tools ...Registration) error {
 		add[spec.Name] = registeredTool{t, spec, resolved, schema.Properties}
 		order = append(order, spec.Name)
 	}
+	if err := r.scopeRegistrations(add); err != nil {
+		return err
+	}
 	if r.entries == nil {
 		r.entries = make(map[string]registeredTool)
 	}
-	for _, name := range order {
-		r.entries[name] = add[name]
+	for name, reg := range add {
+		r.entries[name] = reg
 	}
 	r.order = append(r.order, order...)
 	return nil

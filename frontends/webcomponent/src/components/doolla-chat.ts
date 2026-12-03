@@ -718,7 +718,7 @@ export class DoollaChat extends LitElement {
    * Send a message programmatically (can be called from buttons or external code)
    * Returns a Promise that resolves with success status
    */
-  sendMessage(messageText?: string): Promise<boolean> {
+  sendMessage(messageText?: string, scope?: ChatRequest['scope']): Promise<boolean> {
     console.log('sendMessage called with:', messageText);
 
     // Use provided message or fall back to current input
@@ -732,10 +732,10 @@ export class DoollaChat extends LitElement {
       return Promise.resolve(false);
     }
 
-    return this._sendMessageInternal(textToSend);
+    return this._sendMessageInternal(textToSend, scope);
   }
 
-  private async _sendMessageInternal(messageText: string): Promise<boolean> {
+  private async _sendMessageInternal(messageText: string, scope?: ChatRequest['scope']): Promise<boolean> {
     console.log('_sendMessageInternal called with:', messageText);
 
     // Auto-maximize window when user sends a message (if not already maximized or minimized)
@@ -775,6 +775,7 @@ export class DoollaChat extends LitElement {
         conversation_id: this.conversationId,
         request_id: this.generateId(),
         locale,
+        scope,
         metadata: { answer_deltas: true }
       };
 

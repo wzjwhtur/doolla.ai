@@ -1,0 +1,1 @@
+../../tests/_whitebox/sdk/data_access_memory_test.go

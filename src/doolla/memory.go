@@ -14,6 +14,7 @@ import (
 
 	"github.com/pmezard/go-difflib/difflib"
 
+	"doolla.ai/sdk/access"
 	"doolla.ai/sdk/internal/i18n"
 )
 
@@ -130,12 +131,21 @@ func (m *LocalMemory) Save(ctx context.Context, e MemoryEntry) error {
 }
 
 func (m *LocalMemory) Recent(ctx context.Context, kind string, limit int) ([]MemoryEntry, error) {
+	return m.recent(ctx, kind, limit, nil)
+}
+
+func (m *LocalMemory) recent(ctx context.Context, kind string, limit int, visible func(MemoryEntry) bool) ([]MemoryEntry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	m.mu.RLock()
-	defer m.mu.RUnlock()
-	items := append([]MemoryEntry{}, m.byKind[kind]...)
+	items := make([]MemoryEntry, 0, len(m.byKind[kind]))
+	for _, e := range m.byKind[kind] {
+		if visible == nil || visible(e) {
+			items = append(items, e)
+		}
+	}
+	m.mu.RUnlock()
 	sort.SliceStable(items, func(i, j int) bool { return items[i].Timestamp.After(items[j].Timestamp) })
 	if limit >= 0 && limit < len(items) {
 		items = items[:limit]
@@ -150,6 +160,10 @@ func (m *LocalMemory) Recent(ctx context.Context, kind string, limit int) ([]Mem
 }
 
 func (m *LocalMemory) Search(ctx context.Context, q MemoryQuery) ([]MemoryMatch, error) {
+	return m.search(ctx, q, nil)
+}
+
+func (m *LocalMemory) search(ctx context.Context, q MemoryQuery, visible func(MemoryEntry) bool) ([]MemoryMatch, error) {
 	m.mu.RLock()
 	items := slices.Clone(m.byKind[q.Kind])
 	m.mu.RUnlock()
@@ -158,7 +172,7 @@ func (m *LocalMemory) Search(ctx context.Context, q MemoryQuery) ([]MemoryMatch,
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if e.Kind == "tool" && !e.Success {
+		if (visible != nil && !visible(e)) || (e.Kind == "tool" && !e.Success) {
 			continue
 		}
 		if q.ToolName != "" && e.ToolName != q.ToolName {
@@ -261,7 +275,23 @@ func (t functionTool) Run(ctx context.Context, u User, args json.RawMessage) (To
 	return t.run(ctx, u, args)
 }
 
-type registeredMemoryTool struct{ functionTool }
+type memoryToolSource struct{ store MemoryStore }
+
+type registeredMemoryTool struct {
+	spec   ToolSpec
+	source *memoryToolSource
+	guard  *accessMemory
+	run    func(context.Context, User, json.RawMessage, MemoryStore) (ToolResult, error)
+}
+
+func (t registeredMemoryTool) Spec() ToolSpec { return t.spec }
+func (t registeredMemoryTool) Run(ctx context.Context, u User, args json.RawMessage) (ToolResult, error) {
+	target := t.source.store
+	if t.guard != nil {
+		target = t.guard
+	}
+	return t.run(ctx, u, args, target)
+}
 
 func MemoryTools(store MemoryStore) []Registration {
 	return MemoryToolsWithRecall(store, DefaultToolRecall())
@@ -269,6 +299,7 @@ func MemoryTools(store MemoryStore) []Registration {
 
 // MemoryToolsWithRecall supplies defaults for searches that omit limit or similarity_threshold.
 func MemoryToolsWithRecall(store MemoryStore, recall MemoryRecall) []Registration {
+	source := &memoryToolSource{store: store}
 	var out []Registration
 	for _, name := range []string{"save_text_memory", "save_question_tool_args", "search_saved_correct_tool_uses"} {
 		var schema map[string]any
@@ -286,13 +317,27 @@ func MemoryToolsWithRecall(store MemoryStore, recall MemoryRecall) []Registratio
 			schema = objectSchema(map[string]any{"question": strField("New question"), "tool_name_filter": strField("Optional tool filter"), "limit": map[string]string{"type": "integer"}, "similarity_threshold": map[string]string{"type": "number"}}, "question")
 			groups = []string{"admin", "user"}
 		}
-		out = append(out, Registration{registeredMemoryTool{functionTool{ToolSpec{name, desc, schema}, func(ctx context.Context, u User, raw json.RawMessage) (ToolResult, error) {
-			target := store
+		out = append(out, Registration{registeredMemoryTool{spec: ToolSpec{name, desc, schema}, source: source, run: func(ctx context.Context, u User, raw json.RawMessage, target MemoryStore) (ToolResult, error) {
 			// An agent configured for tenant isolation must also route older
 			// registrations that captured a shared store at construction.
 			if turn, ok := CurrentTurn(ctx); ok {
-				if stores, routed := turn.Memory.(*TenantMemoryStore); routed {
-					target = stores
+				switch protected := turn.Memory.(type) {
+				case *TenantMemoryStore:
+					if _, governed := target.(*accessMemory); !governed {
+						target = protected
+					}
+				case *accessMemory:
+					if saved, ok := target.(*accessMemory); ok && saved.access != protected.access {
+						return ToolResult{}, access.ErrDenied
+					}
+					target = protected
+				}
+			}
+			if protected, ok := target.(*accessMemory); ok {
+				var err error
+				ctx, err = protected.toolContext(ctx, u)
+				if err != nil {
+					return ToolResult{}, err
 				}
 			}
 			if stores, ok := target.(*TenantMemoryStore); ok {
@@ -370,7 +415,7 @@ func MemoryToolsWithRecall(store MemoryStore, recall MemoryRecall) []Registratio
 			}
 			msg := i18n.T(ctx, "server.memory.saved_id", e.ID)
 			return ToolResult{Content: msg, Component: &Component{Type: "notification", Data: map[string]any{"level": "success", "message": msg}}, Metadata: map[string]any{"memory_id": e.ID}}, nil
-		}}}, groups})
+		}}, groups})
 	}
 	return out
 }

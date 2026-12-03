@@ -20,7 +20,9 @@ func (m marqo) put(ctx context.Context, e entry) error {
 		key = "question"
 		d["args"] = d["args_json"]
 		delete(d, "args_json")
-		d["metadata"] = d["metadata_json"]
+	}
+	if metadata, ok := d["metadata_json"]; ok {
+		d["metadata"] = metadata
 		delete(d, "metadata_json")
 	}
 	var res struct {

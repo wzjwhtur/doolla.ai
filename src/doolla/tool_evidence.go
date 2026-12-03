@@ -16,6 +16,9 @@ import (
 // Only track receipts from this Chat invocation. History, catalog inspection and
 // the assistant's description of a tool call cannot establish a new result.
 type turnEvidence struct {
+	accessDenied       bool
+	governedResult     bool
+	accessScopes       []string
 	scalar             scalarEvidence
 	watchSQL, needRows bool
 	metricContext      bool

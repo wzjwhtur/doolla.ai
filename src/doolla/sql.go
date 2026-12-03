@@ -45,7 +45,12 @@ func (s SQLTool) Spec() ToolSpec {
 	if desc == "" {
 		desc = "Execute SQL on the configured database."
 	}
-	return ToolSpec{name, desc, objectSchema(map[string]any{"sql": strField("SQL statement")}, "sql")}
+	fields := map[string]any{"sql": strField("SQL statement")}
+	if _, ok := s.Runner.(*DataAccess); ok {
+		fields["route"] = strField("Server-configured query route; omit to use the default")
+		fields["scope"] = map[string]any{"type": "object", "description": "Explicit business scope requested by the user, keyed by the registered scope column. Include all requested factories or departments.", "additionalProperties": map[string]any{"type": "array", "items": map[string]string{"type": "string"}}}
+	}
+	return ToolSpec{name, desc, objectSchema(fields, "sql")}
 }
 
 func sqlStatement(raw json.RawMessage) (string, error) {
@@ -70,15 +75,30 @@ func (s SQLTool) Run(ctx context.Context, u User, raw json.RawMessage) (ToolResu
 	if err != nil {
 		return ToolResult{}, err
 	}
+	ctx = context.WithValue(ctx, sqlResultLimitsKey{}, limits)
 	var result SQLResult
-	if s.Runner == nil {
+	var receipt *AccessReceipt
+	if managed, ok := s.Runner.(*DataAccess); ok {
+		var req DataQuery
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return ToolResult{}, err
+		}
+		var scope *dataScope
+		u, scope, err = managed.forCall(ctx, u)
+		if err != nil {
+			return ToolResult{}, toolDataAccessError(ctx, err)
+		}
+		ctx = context.WithValue(ctx, requestScopeKey{}, scope)
+		result, receipt, err = managed.Query(ctx, u, req)
+		err = toolDataAccessError(ctx, err)
+	} else if s.Runner == nil {
 		if s.DB == nil {
 			return ToolResult{}, errors.New("SQL runner is required")
 		}
 		result, err = (DatabaseRunner{s.DB}).runSQL(ctx, query, limits)
 	} else {
 		// A custom runner owns its database cursor. Bound its published result too.
-		result, err = s.Runner.RunSQL(context.WithValue(ctx, sqlResultLimitsKey{}, limits), u, query)
+		result, err = s.Runner.RunSQL(ctx, u, query)
 		if err == nil {
 			result = limits.bound(result)
 		}
@@ -150,7 +170,15 @@ func (s SQLTool) Run(ctx context.Context, u User, raw json.RawMessage) (ToolResu
 			prefix = sqlPreviewPrefix
 		}
 		filename = prefix + newID() + ".csv"
+		if receipt != nil {
+			if err := receipt.saveFileDecision(files, u, filename); err != nil {
+				return ToolResult{}, toolDataAccessError(ctx, err)
+			}
+		}
 		if err := files.Write(u, filename, []byte(text)); err != nil {
+			if receipt != nil {
+				return ToolResult{}, toolDataAccessError(ctx, err)
+			}
 			return ToolResult{}, err
 		}
 		metadata["output_file"] = filename
@@ -158,6 +186,12 @@ func (s SQLTool) Run(ctx context.Context, u User, raw json.RawMessage) (ToolResu
 	if result.Truncated {
 		description = i18n.T(ctx, "server.query.limited", len(records))
 		content += "\n" + description
+	}
+	if receipt != nil {
+		metadata["data_access"] = receipt
+		label := accessScopeLabel(ctx, receipt.summary())
+		description += " · " + label
+		content += "\n" + label
 	}
 	simpleContent := content
 	if filename != "" {
@@ -360,6 +394,11 @@ func (r DatabaseRunner) runSQL(ctx context.Context, query string, limits SQLResu
 	if err != nil {
 		return SQLResult{}, err
 	}
+	return readSQLRows(rows, limits)
+}
+
+// The governed and ordinary runners share the same cursor limits and conversions.
+func readSQLRows(rows *sql.Rows, limits SQLResultLimits) (SQLResult, error) {
 	defer rows.Close()
 	names, err := rows.Columns()
 	if err != nil {

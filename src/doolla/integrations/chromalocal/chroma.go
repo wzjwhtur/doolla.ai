@@ -8,10 +8,10 @@ import (
 	"io"
 	"net"
 
-	chroma "github.com/amikos-tech/chroma-go/pkg/api/v2"
-	"github.com/amikos-tech/chroma-go/pkg/embeddings/ort"
 	doolla "doolla.ai/sdk"
 	"doolla.ai/sdk/integrations/memory"
+	chroma "github.com/amikos-tech/chroma-go/pkg/api/v2"
+	"github.com/amikos-tech/chroma-go/pkg/embeddings/ort"
 )
 
 // Store owns any native runtime and embedding session opened for this collection.
@@ -19,6 +19,22 @@ type Store struct {
 	doolla.MemoryStore
 	runtime   io.Closer
 	embedding io.Closer
+}
+
+// Preserve the complete lookup/scan capabilities of the opened Chroma backend.
+func (s *Store) ScanMemory(ctx context.Context, visit func(doolla.MemoryEntry) error) error {
+	scanner, ok := s.MemoryStore.(doolla.MemoryScanner)
+	if !ok {
+		return errors.New("Chroma memory backend cannot enumerate all entries")
+	}
+	return scanner.ScanMemory(ctx, visit)
+}
+func (s *Store) LookupMemory(ctx context.Context, kind, id string) (doolla.MemoryEntry, bool, error) {
+	lookup, ok := s.MemoryStore.(doolla.MemoryLookup)
+	if !ok {
+		return doolla.MemoryEntry{}, false, errors.New("Chroma memory backend cannot look up an entry")
+	}
+	return lookup.LookupMemory(ctx, kind, id)
 }
 
 func (s *Store) Close() error {

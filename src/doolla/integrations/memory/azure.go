@@ -48,7 +48,6 @@ func (a azure) put(ctx context.Context, e entry) error {
 	if e.Kind == "text" && err != nil && strings.Contains(err.Error(), "'content'") && strings.Contains(strings.ToLower(err.Error()), "does not exist") {
 		delete(d, "content")
 		d["question"] = e.Content
-		d["metadata_json"] = `{"is_text_memory":true}`
 		return a.index(ctx, d)
 	}
 	return err
