@@ -89,3 +89,9 @@ go test -race -tags doolla_trino ./tests/drivers -run 'TestTrino|TestLiveBackend
 SQL Server 直连基准与 Go `run_sql` 的跨库结果一致：正数量工单 4,379 条、零数量工单 1 条。SQL Server、Oracle 和 Trino 的 Go 直连探针均通过。Chrome 对 18109 的自然语言问数完成四次 `run_sql` 调用，该轮最终状态为 `succeeded`，结果表和中文答复均包含 `POSITIVE` 4,379 和 `ZERO` 1。Trino 记录的跨库查询 ID 为 `20261203_033321_00023_jfnyu`。计数反映验收时点的数据。
 
 接入配置、测试字典、查询 SQL、自动比对命令及 Oracle 直连的长口令限制见 [Trino 与 Oracle 示例](../../examples/trino-oracle/README.md)。
+
+### 在 GitHub Actions 复跑跨库验收
+
+打开 **Actions → Doolla CI → Run workflow**，选择 `main`，勾选 `live_databases`。Go 和浏览器检查通过后，`Database acceptance` 会在 GitHub 的临时 Ubuntu runner 上启动 Oracle Free、SQL Server 和 Trino。SQL Server 写入六行合成工单，Oracle 加载示例字典，测试通过三个 Go 驱动连接真实引擎，再对比直连与跨库结果。期望的正、零、负和空值工单数分别为 2、2、1 和 1。测试凭据在当次作业中生成，容器和数据卷随作业清理。
+
+[工作流](../../.github/workflows/go.yml) · [数据准备和验收命令](../../.github/ci/databases/test.sh)
