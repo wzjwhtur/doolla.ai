@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="{{.Locale}}">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Labels.title}} · doolla.ai</title>
+  <link rel="icon" href="data:,"><link rel="stylesheet" href="./style.css">
+  <script src="./app.js" type="module"></script>
+</head>
+<body>
+{{$m := .Labels}}
+<a class="skip" href="#content">{{$m.skip}}</a>
+<header class="top">
+  <a class="brand" href="../" aria-label="doolla.ai">doolla<span>.ai</span></a>
+  <span class="top-title">{{$m.account}} {{.Actor}}</span>
+  <div class="language"><a lang="zh-CN" href="?locale=zh-CN" {{if eq .Locale "zh-CN"}}aria-current="true"{{end}}>简体中文</a><span aria-hidden="true"> / </span><a lang="en" href="?locale=en" {{if eq .Locale "en"}}aria-current="true"{{end}}>English</a></div>
+</header>
+<div class="shell">
+  <nav class="nav" aria-label="{{$m.title}}">
+    <a href="#resources">{{$m.resources}}</a><a href="#grants">{{$m.grants}}</a><a href="#preview">{{$m.preview}}</a>
+    <a href="#history">{{$m.history}}</a><a href="#audit">{{$m.audit}}</a>
+  </nav>
+  <main id="content" tabindex="-1">
+    <div class="toolbar"><div><h1>{{$m.title}}</h1><p class="summary"><span id="version">—</span> <span id="draft-flag"></span></p></div>
+      <div class="actions"><button type="button" id="reload">{{$m.reload}}</button><button type="button" id="publish" class="primary" disabled>{{$m.publish}}</button></div>
+    </div>
+    <p id="notice" role="status" aria-live="polite">{{$m.loading}}</p>
+    <section id="resources" class="pane" aria-labelledby="res-title">
+      <div class="section-title"><h2 id="res-title">{{$m.resources}}</h2><div class="actions"><button id="add-source" disabled>{{$m.add_source}}</button><button id="add-table" disabled>{{$m.add_table}}</button></div></div>
+      <h3>{{$m.sources}}</h3><div id="sources-list"></div>
+      <h3>{{$m.tables}}</h3><div id="tables-list"></div>
+      <details id="advanced"><summary>{{$m.advanced}}</summary>
+        <label for="json">{{$m.policy_json}}</label><textarea id="json" rows="10" spellcheck="false" class="mono"></textarea>
+        <button id="apply-json" disabled>{{$m.apply_json}}</button>
+      </details>
+    </section>
+    <section id="grants" class="pane" hidden aria-labelledby="grant-title">
+      <div class="section-title"><h2 id="grant-title">{{$m.grants}}</h2><button id="add-grant" disabled>{{$m.add_grant}}</button></div>
+      <div id="grants-list"></div>
+    </section>
+    <section id="preview" class="pane" hidden aria-labelledby="preview-title">
+      <h2 id="preview-title">{{$m.preview}}</h2>
+      <form id="preview-form" class="form">
+        <div class="grid">
+          <label>{{$m.actor}}<input name="subject" required autocomplete="off"></label>
+          <label>{{$m.tenant}}<input name="tenant" required></label>
+          <label>{{$m.groups}}<input name="groups" placeholder="planner, finance"></label>
+          <label>{{$m.table}}<select name="table" required></select></label>
+          <label>{{$m.action}}<select name="action"><option value="read">{{$m.read}}</option><option value="discover">{{$m.discover}}</option></select></label>
+        </div>
+        <label>{{$m.attributes}}<textarea name="attributes" rows="2" placeholder="plants=SZ,SH"></textarea></label>
+        <div class="grid" id="preview-scope">
+          <label>{{$m.field_uses}}<textarea name="uses" rows="2" placeholder="quantity=aggregate"></textarea></label>
+          <label>{{$m.requested}}<textarea name="requested" rows="2" placeholder="plant=SZ"></textarea></label>
+        </div>
+        <button id="try" class="primary" disabled>{{$m.run_preview}}</button>
+      </form>
+      <output id="preview-status" aria-live="polite"></output><div id="preview-summary"></div>
+      <details id="preview-trace" hidden><summary>{{$m.decision_details}}</summary><pre id="preview-output" hidden></pre></details>
+    </section>
+    <section id="history" class="pane" hidden aria-labelledby="history-title">
+      <div class="section-title"><h2 id="history-title">{{$m.history}}</h2><div class="actions"><button id="restore-initial" disabled>{{$m.restore_initial}}</button><button id="refresh-history">{{$m.refresh}}</button></div></div>
+      <div id="history-list"></div>
+    </section>
+    <section id="audit" class="pane" hidden aria-labelledby="audit-title">
+      <div class="section-title"><h2 id="audit-title">{{$m.audit}}</h2><button id="refresh-audit">{{$m.refresh}}</button></div>
+      <label class="audit-filter">{{$m.filter_audit}}<input id="audit-search" type="search" autocomplete="off"></label>
+      <div id="audit-list"></div>
+    </section>
+  </main>
+</div>
+<dialog id="edit-dialog" aria-labelledby="edit-title"><form id="edit-form" class="form"><h2 id="edit-title"></h2><div id="edit-fields" class="form"></div><p class="error" id="edit-error" role="alert"></p><div class="dialog-actions"><button type="button" id="cancel-edit">{{$m.cancel}}</button><button type="submit" class="primary">{{$m.save_draft}}</button></div></form></dialog>
+<dialog id="confirm-dialog" aria-labelledby="confirm-title"><h2 id="confirm-title"></h2><p id="confirm-message"></p><div class="dialog-actions"><button type="button" id="cancel-confirm">{{$m.cancel}}</button><button type="button" id="accept-confirm" class="primary"></button></div></dialog>
+<script type="application/json" id="catalog">{{.Labels}}</script>
+</body>
+</html>

@@ -116,6 +116,7 @@ type turnLock struct {
 }
 
 type Agent struct {
+	dataAccess    *DataAccess
 	confirmations *sqlConfirmations
 	registry      *ToolRegistry
 	model         Model
@@ -164,7 +165,11 @@ func NewConfiguredAgent(model Model, config AgentConfig, tools ...Registration) 
 	if err := registry.Register(tools...); err != nil {
 		return nil, err
 	}
-	a := &Agent{registry: registry, model: model, config: config, turns: make(map[conversationKey]*turnLock)}
+	managed, _ := registry.pinSQLRoutes()
+	if managed != nil && config.Memory != nil {
+		config.Memory = managed.Memory(config.Memory)
+	}
+	a := &Agent{dataAccess: managed, registry: registry, model: model, config: config, turns: make(map[conversationKey]*turnLock)}
 	if config.ConfirmSQLMemory {
 		if config.Memory == nil {
 			return nil, errors.New("SQL memory confirmation requires a memory store")
@@ -205,6 +210,13 @@ func (a *Agent) enter(ctx context.Context, key conversationKey) (func(), error) 
 // Chat publishes components as tools finish. Turns in one conversation are
 // serialized, while separate users and conversations can proceed concurrently.
 func (a *Agent) Chat(ctx context.Context, user User, id, question string, emit func(Component) error) error {
+	if a.dataAccess != nil {
+		bound, err := a.dataAccess.BindUser(user)
+		if err != nil {
+			return err
+		}
+		user = bound
+	}
 	turn, output := a.beginTurn(ctx, user, id, question, emit)
 	defer output.auditFinal(ctx, turn)
 	return a.chat(ctx, turn, question, output, nil)
@@ -363,7 +375,17 @@ func (a *Agent) chat(ctx context.Context, turn Turn, question string, output *tu
 		}
 	}
 	evidence := a.requiredEvidence(question, history)
+	// Let the model use the selectors supplied by the caller verbatim. They
+	// are user input; only the SQL compiler decides whether they are allowed.
+	scopeNote := ""
+	if requested, _ := ctx.Value(requestedDataKey{}).(map[string][]string); a.dataAccess != nil && len(requested) != 0 {
+		b, _ := json.Marshal(requested)
+		scopeNote = "\n\nRequested data scope (JSON): " + string(b)
+	}
 	finish := func(text string, outcome turnOutcome) error {
+		if evidence.governedResult && !evidence.accessDenied {
+			text += "\n\n" + accessScopeLabel(answerCtx, strings.Join(evidence.accessScopes, " · "))
+		}
 		return a.finishVerified(ctx, turn, conversation, messages, emit, evidence.withChartNotice(answerCtx, text), outcome)
 	}
 	var explicitSQL string
@@ -389,6 +411,9 @@ func (a *Agent) chat(ctx context.Context, turn Turn, question string, output *tu
 	for round := 0; round < a.config.MaxToolIterations; round++ {
 		messageTrace.set("tool_iterations", round)
 		input := append([]Message{{Role: "system", Content: system.text}}, messages...)
+		if scopeNote != "" {
+			input[len(history)+1].Content += scopeNote
+		}
 		var reply Message
 		focus := evidence.save
 		if evidence.needRows && !evidence.hasQueryResult() && (evidence.inspected || evidence.retried) {
@@ -546,6 +571,9 @@ func (a *Agent) chat(ctx context.Context, turn Turn, question string, output *tu
 					return err
 				}
 			}
+			if evidence.accessDenied {
+				return finish(i18n.T(answerCtx, "server.access.denied"), failedOutcome("data_access_denied"))
+			}
 			if a.confirmations != nil && call.Function.Name == "run_sql" && a.canConfirmSQL(user) && len(evidence.queries) > 0 {
 				r := evidence.queries[len(evidence.queries)-1]
 				if r.callID == call.ID && r.hasResult && r.statement != "" {
@@ -664,6 +692,15 @@ func (a *Agent) executeCall(ctx context.Context, turn Turn, call ToolCall, emit 
 		result, err = a.runTool(runCtx, turn, tool.Tool, call, args)
 	}
 	evidence.record(call, result, err)
+	if isDataAccessDenied(err) {
+		evidence.accessDenied = true
+	}
+	if receipt, ok := result.Metadata["data_access"].(*AccessReceipt); ok {
+		evidence.governedResult = true
+		if scope := receipt.summary(); scope != "" && !slices.Contains(evidence.accessScopes, scope) {
+			evidence.accessScopes = append(evidence.accessScopes, scope)
+		}
+	}
 	ran := err == nil && result.Error == ""
 	rowCount, returnedRows := result.Metadata["row_count"].(int)
 	var chartRows int

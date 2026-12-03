@@ -68,6 +68,8 @@ type ChatRequest struct {
 	RequestID      string         `json:"request_id"`
 	Metadata       map[string]any `json:"metadata"`
 	Locale         string         `json:"locale,omitempty"`
+	// A client-declared requested scope can only further restrict authorized data.
+	Scope map[string][]string `json:"scope,omitempty"`
 }
 type Chunk struct {
 	Rich           map[string]any `json:"rich"`
@@ -88,6 +90,16 @@ func NewServer(agent *Agent, resolve UserResolver) http.Handler {
 }
 
 func NewServerWithOptions(agent *Agent, resolve UserResolver, options ServerOptions) http.Handler {
+	if options.DataAccess == nil {
+		options.DataAccess = agent.dataAccess
+	}
+	if options.DataAccess != agent.dataAccess {
+		// The agent owns chat history, memory and its registered tools. A data
+		// endpoint must not share a server with an independently scoped chat.
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "Inconsistent data-access configuration", http.StatusServiceUnavailable)
+		})
+	}
 	if resolve == nil {
 		resolve = BrowserUsers()
 	}
@@ -132,6 +144,7 @@ func NewServerWithOptions(agent *Agent, resolve UserResolver, options ServerOpti
 	mux.HandleFunc("POST /api/doolla/v2/chat_sse", s.httpChat)
 	mux.HandleFunc("POST /api/doolla/v2/chat_poll", s.httpChat)
 	mux.HandleFunc("GET /api/doolla/v2/chat_websocket", s.socket)
+	s.accessRoutes(mux)
 	return cors(mux, options.AllowedOrigins)
 }
 func (s *Server) locale(r *http.Request, explicit string) string {
@@ -171,6 +184,7 @@ func (s *Server) stream(ctx context.Context, u User, req ChatRequest, send func(
 	ctx = i18n.WithLocale(ctx, i18n.Resolve(req.Locale, "", s.agent.config.DefaultLocale))
 	ctx = context.WithValue(ctx, metadataKey{}, req.Metadata)
 	ctx = context.WithValue(ctx, requestIDKey{}, req.RequestID)
+	ctx = WithRequestedDataScope(ctx, req.Scope)
 	question := *req.Message
 	if req.Metadata["starter_ui_request"] == true {
 		question = ""
@@ -238,6 +252,10 @@ func (s *Server) httpChat(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(context.WithValue(i18n.WithLocale(r.Context(), req.Locale), metadataKey{}, req.Metadata))
 	user, err := s.resolveUser(w, r)
 	if err != nil || user.ID == "" {
+		if s.options.DataAccess != nil {
+			s.accessError(w, r, err)
+			return
+		}
 		http.Error(w, i18n.T(r.Context(), "server.error.unauthorized"), 401)
 		return
 	}

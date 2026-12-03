@@ -80,7 +80,14 @@ try {
   await chat.updateComplete;
   const outcomes=[];
   chat.addEventListener("turn-completed",e=>outcomes.push(e.detail.status));
-  if (!(await chat.sendMessage("SSE")) || outcomes[0]!=="succeeded") throw Error("SSE response");
+  const send=window.fetch.bind(window);
+  let scoped=false;
+  window.fetch=(url,options)=>{
+    if (String(url).endsWith("/chat_sse") && options?.body) scoped=JSON.parse(options.body).scope?.plant?.[0]==="SZ";
+    return send(url,options);
+  };
+  if (!(await chat.sendMessage("SSE",{plant:["SZ"]})) || outcomes[0]!=="succeeded" || !scoped) throw Error("scoped SSE response");
+  window.fetch=send;
   chat.updateApiBaseUrl(location.origin);
   chat.setCustomHeaders({"X-Account":"rotated"});
   const api=chat.getApiClient();
@@ -123,9 +130,12 @@ try {
 }
 
 // Keep the browser alive while the test awaits real HTTP and WebSocket events.
-func openTestBrowser(t *testing.T, chrome, url string) {
+func openTestBrowser(t *testing.T, chrome, url string, options ...string) string {
 	t.Helper()
-	command := exec.Command(chrome, "--headless", "--disable-gpu", "--disable-extensions", "--disable-background-networking", "--user-data-dir="+t.TempDir(), url)
+	profile := t.TempDir()
+	args := []string{"--headless", "--disable-gpu", "--disable-extensions", "--disable-background-networking", "--user-data-dir=" + profile}
+	args = append(args, options...)
+	command := exec.Command(chrome, append(args, url)...)
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -140,4 +150,5 @@ func openTestBrowser(t *testing.T, chrome, url string) {
 			<-stopped
 		}
 	})
+	return profile
 }

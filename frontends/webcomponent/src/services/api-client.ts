@@ -15,6 +15,8 @@ export interface ChatRequest {
   user_id?: string;
   request_id?: string;
   locale?: string;
+  /** Explicitly requested business scope, checked against the authenticated principal. */
+  scope?: Record<string, string[]>;
   metadata?: Record<string, any>;
 }
 

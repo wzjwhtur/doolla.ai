@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/big"
 	"net/http"
@@ -213,6 +214,21 @@ func prepare(e entry) (entry, error) {
 	}
 	return e, nil
 }
+
+// ScanMemory supplies complete enumeration to governed per-principal maintenance.
+func (s *store) ScanMemory(ctx context.Context, visit func(entry) error) error {
+	return s.scan(ctx, visit)
+}
+func (s *store) LookupMemory(ctx context.Context, kind, id string) (entry, bool, error) {
+	e, err := s.get(ctx, id)
+	if errors.Is(err, errMissing) || (err == nil && (e == nil || e.Kind != kind)) {
+		return entry{}, false, nil
+	}
+	if err != nil {
+		return entry{}, false, err
+	}
+	return *e, true, nil
+}
 func (s *store) Save(ctx context.Context, e entry) error {
 	e, err := prepare(e)
 	if err != nil {
@@ -394,6 +410,20 @@ func document(e entry, packed bool) (fields, error) {
 	if e.Kind == "text" {
 		d["content"] = e.Content
 		d["is_text_memory"] = true
+		if packed {
+			metadata := maps.Clone(e.Metadata)
+			if metadata == nil {
+				metadata = fields{}
+			}
+			metadata["is_text_memory"] = true
+			b, err := json.Marshal(metadata)
+			if err != nil {
+				return nil, err
+			}
+			d["metadata_json"] = string(b)
+		} else if len(e.Metadata) > 0 {
+			d["metadata"] = e.Metadata
+		}
 		return d, nil
 	}
 	d["question"] = e.Question

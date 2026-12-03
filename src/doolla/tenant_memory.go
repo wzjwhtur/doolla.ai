@@ -56,7 +56,9 @@ func NewTenantMemoryStore(stores map[string]MemoryStore) (*TenantMemoryStore, er
 func (s *TenantMemoryStore) ForUser(u User) (MemoryStore, error) {
 	tenant, _ := u.Metadata[tenantClaim].(string)
 	subject, _ := u.Metadata["tenant_subject"].(string)
-	if tenant != "" && subject != "" && u.ID == tenantPrincipal(tenant, subject) {
+	scope, _ := u.Metadata[dataScopeKey].(*dataScope)
+	bound := scope != nil && u.ID == scope.key && tenant == scope.pr.Tenant && subject == scope.pr.ID
+	if tenant != "" && subject != "" && (u.ID == tenantPrincipal(tenant, subject) || bound) {
 		if store := s.stores[tenant]; store != nil {
 			return store, nil
 		}

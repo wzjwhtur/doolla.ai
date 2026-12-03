@@ -121,7 +121,7 @@ jq -r '.chunks[].rich | select(.type == "text") | .data.content' answer.json
 ## 4. 接入已有应用
 
 - **复用登录态。** 将示例的单一令牌解析器换成已有应用的会话或令牌校验逻辑。验证通过后，把应用中稳定、唯一的用户 ID 和服务端查到的角色写入 `doolla.User`。同一示例令牌的调用方共享 `orders-reader` 的身份、会话和结果文件。SDK 根据用户 ID 和会话 ID 读取历史。
-- **配置数据权限。** `Registration.Groups` 同时控制工具的发现与执行。空列表向所有已解析用户开放。默认的 `DatabaseRunner` 使用传入的同一数据库连接池，示例的 `OpenSQLite` 约束写操作。需要限制不同用户能读哪些行时，将策略放在数据库权限或自定义 `SQLTool.Runner` 中。其 `RunSQL(ctx, user, query)` 可根据已认证用户选择数据源或执行授权查询。[SQL 工具接口](../../src/doolla/sql.go)
+- **配置数据权限。** `Registration.Groups` 同时控制工具发现与执行，空列表向所有已解析用户开放。本例的 `DatabaseRunner` 使用同一数据库连接池，`OpenSQLite` 约束写操作。要按认证租户控制数据源、表、行和字段，使用 `AccessUser` 对接身份、`NewDataAccess` 登记连接，并向 `SQLTool.Runner` 和 `ServerOptions.DataAccess` 传入同一实例。策略管理页面可通过 `ServerOptions.Admin` 启用。[完整装配与规则示例](数据权限.md#企业身份和-sdk) · [SQL 工具接口](../../src/doolla/sql.go)
 - **保留历史、复用查询结果。** 需要跨进程重启保留对话时，将 `AgentConfig.Conversations` 设为 `doolla.FileConversations{Directory: "history"}`，并将该目录放在持久卷。需要绘图时，用同一个 `Artifacts` 实例注册 `doolla.VisualizationTool{Artifacts: files}`，即可读取 SQL 工具落盘的 CSV。[会话存储](../../src/doolla/conversations.go) · [可视化工具](../../src/doolla/plotly.go)
 - **替换模型或工具。** 通过 `doolla.ModelConfig` 选择适配器。业务工具实现 `doolla.Tool` 的 `Spec` 和 `Run` 后，通过 `doolla.Registration` 注册到 Agent。已有 HTTP 服务可以挂载 `doolla.NewServer` 返回的 `http.Handler`。需要跨域嵌入时，用 `NewServerWithOptions` 设置 `AllowedOrigins`。[SDK 入口](../../src/doolla/agent.go) · [模型配置](../../src/doolla/model_config.go)
 
